@@ -3,7 +3,7 @@ import logging
 
 from django.contrib.auth.models import User
 from django.utils.formats import date_format
-from django.utils import timezone
+from django.utils import timezone, translation
 import lxml
 import oauthlib.oauth1
 from rest_framework import status
@@ -12,6 +12,7 @@ from rest_framework.test import APITestCase
 from course.models import Course, CourseInstance, CourseModule, Enrollment, LearningObjectCategory
 from exercise.models import LTIExercise, Submission
 from external_services.models import LTIService
+from .serializers import _round_half_up
 from userprofile.models import UserProfile, LTIServiceUser
 
 # disable logging so that the log messages do not clutter the test output
@@ -208,12 +209,52 @@ class LTIOutcomesTests(LTIOutcomesBaseTest):
         )
 
     def test_replaceResult(self):
+        self._assert_replace_result_grade('0.71', 71)
+
+    def test_replaceResult_rounds_half_up_without_bonus(self):
+        self._assert_replace_result_grade('0.025', 3)
+        self.assertEqual(Submission.objects.get().completion_points, 3)
+
+    def test_replaceResult_does_not_award_bonus_based_on_receipt_time(self) -> None:
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.2
+        self.course_module.early_submission_deadline = self.now + datetime.timedelta(days=1)
+        self.course_module.save()
+
+        self._assert_replace_result_grade('1.0', 100)
+        self.assertIsNone(Submission.objects.get().early_submission_bonus_applied)
+
+    def test_half_up_rounds_after_applying_a_bonus(self) -> None:
+        submission = Submission(exercise=self.lti_exercise, submission_time=self.now)
+        for rate, expected_grade in ((0.15, 58), (0.05, 53)):
+            with self.subTest(rate=rate):
+                submission.set_points(50, 100, no_penalties=True, round_grade=_round_half_up, early_bonus=rate)
+                self.assertEqual(submission.grade, expected_grade)
+                self.assertEqual(submission.completion_points, 50)
+
+    def test_launch_only_exercise_does_not_advertise_early_bonus(self) -> None:
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.2
+        self.course_module.early_submission_deadline = self.now + datetime.timedelta(days=1)
+        self.course_module.save()
+        self.client.force_login(self.student1)
+
+        with translation.override('en'):
+            response = self.client.get(
+                self.lti_exercise.get_absolute_url(), {'hl': 'en'}, HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(response.context['module'].early_submission_bonus_notice)
+        self.assertNotContains(response, '20% more points are available')
+
+    def _assert_replace_result_grade(self, score, expected_grade):
         sourced_id = self.mk_sourced_id(self.lti_exercise, enrollment=self.student1_enrollment)
         req_xml = self.BASE_OUTCOMES_REQUEST_XML.format(
             msg_id='fudyhsgysywe374628mfgu',
             operation='replaceResult',
             sourced_id=sourced_id,
-            result=self.BASE_RESULT_XML.format(score='0.71'),
+            result=self.BASE_RESULT_XML.format(score=score),
         )
 
         # OAuth1 signature and body hash for the HTTP request Authorization header
@@ -223,8 +264,8 @@ class LTIOutcomesTests(LTIOutcomesBaseTest):
             signature_method=oauthlib.oauth1.SIGNATURE_HMAC,
             signature_type=oauthlib.oauth1.SIGNATURE_TYPE_AUTH_HEADER,
         )
-        # pylint: disable-next=unused-variable
-        oa_uri, oa_headers, oa_body = oauth_client.sign('http://aplus.local/api/v2/lti-outcomes',
+        _, oa_headers, _ = oauth_client.sign(
+            'http://aplus.local/api/v2/lti-outcomes',
             http_method='POST',
             body=req_xml,
             headers={
@@ -248,7 +289,7 @@ class LTIOutcomesTests(LTIOutcomesBaseTest):
             msg_id=response_msg_id, # random, can not know beforehand
             code_major='success',
             severity='status',
-            description='Score {} added to sourcedId {}'.format('0.71', sourced_id),
+            description='Score {} added to sourcedId {}'.format(score, sourced_id),
             msg_ref_id='fudyhsgysywe374628mfgu',
             operation_ref='replaceResult',
             extra_status='',
@@ -263,7 +304,7 @@ class LTIOutcomesTests(LTIOutcomesBaseTest):
         # find the new submission in the database and check its points
         self.assertEqual(Submission.objects.count(), 1, 'there should be only one submission')
         submission = Submission.objects.first()
-        self.assertEqual(submission.grade, 71)
+        self.assertEqual(submission.grade, expected_grade)
         self.assertEqual(submission.feedback, '')
         self.assertEqual(submission.status, 'ready')
         self.assertEqual(submission.submitters.count(), 1)
@@ -272,7 +313,7 @@ class LTIOutcomesTests(LTIOutcomesBaseTest):
         self.assertTrue(submission.submission_time < now + datetime.timedelta(minutes=1))
         self.assertTrue(submission.submission_time > now - datetime.timedelta(minutes=1))
         self.assertEqual(submission.grading_data, {
-            'score': float('0.71'),
+            'score': float(score),
             'lti_msgid': 'fudyhsgysywe374628mfgu',
             'sourced_id': sourced_id,
         })

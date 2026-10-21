@@ -1,3 +1,5 @@
+from django.core.cache import cache
+
 from lib.testdata import CourseTestCase
 from course.models import CourseInstance, CourseModule, LearningObjectCategory
 from deviations.models import MaxSubmissionsRuleDeviation
@@ -642,6 +644,93 @@ class CachedPointsTest(CourseTestCase):
         self.assertFalse(chapter_entry.is_revealed)
 
 class ExercisePointsTest(ExerciseTestBase):
+    def test_completion_points_follow_grading_mode(self) -> None:
+        self.submission.status = Submission.STATUS.READY
+        self.submission.submission_time = self.yesterday
+        self.submission.grade = 102
+        self.submission.completion_grade = 85
+        self.submission.save()
+        later = Submission.objects.create(exercise=self.base_exercise, status=Submission.STATUS.READY, grade=100)
+        later.submitters.add(self.user.userprofile)
+
+        entry = ExercisePoints.get(self.base_exercise, self.user)
+        self.assertEqual((entry.points, entry.completion_points), (102, 100))
+
+        self.submission.force_exercise_points = True
+        self.submission.save(update_fields=['force_exercise_points'])
+        entry = ExercisePoints.get(self.base_exercise, self.user)
+        self.assertEqual((entry.points, entry.completion_points), (102, 85))
+
+        self.submission.force_exercise_points = False
+        self.submission.save(update_fields=['force_exercise_points'])
+        self.base_exercise.grading_mode = BaseExercise.GRADING_MODE.LAST
+        self.base_exercise.save(update_fields=['grading_mode'])
+        later.grade = 80
+        later.save(update_fields=['grade'])
+        entry = ExercisePoints.get(self.base_exercise, self.user)
+        self.assertEqual((entry.points, entry.completion_points), (80, 80))
+
+    def test_unrevealed_completion_points_and_module_model_answer_cache(self) -> None:
+        feedback_rule = RevealRule.objects.create(
+            trigger=RevealRule.TRIGGER.MANUAL,
+            currently_revealed=False,
+        )
+        module = CourseModule.objects.create(
+            course_instance=self.course_instance,
+            name="Unrevealed cache module",
+            url="unrevealed-cache-module",
+            opening_time=self.yesterday,
+            closing_time=self.tomorrow,
+            model_solution_reveal_rule=RevealRule.objects.create(
+                trigger=RevealRule.TRIGGER.DEADLINE_OR_FULL_POINTS,
+            ),
+        )
+        model_chapter = CourseChapter.objects.create(
+            name="Model answer chapter",
+            course_module=self.course_module,
+            category=self.learning_object_category,
+            url="unrevealed-model-answer",
+        )
+        module.model_answer = model_chapter
+        module.save(update_fields=['model_answer'])
+
+        exercise = BaseExercise.objects.create(
+            name="Hidden exercise",
+            url="hidden-exercise",
+            course_module=module,
+            category=self.learning_object_category,
+            max_points=100,
+            max_submissions=0,
+            submission_feedback_reveal_rule=feedback_rule,
+        )
+        submission = Submission.objects.create(
+            exercise=exercise,
+            status=Submission.STATUS.READY,
+            grade=120,
+            completion_grade=100,
+        )
+        submission.submitters.add(self.user.userprofile)
+
+        cache.clear()
+        # Staff warming the cold cache with show_unrevealed=True must not poison
+        # the shared module model-answer reveal flag for students.
+        staff_module_entry = ModulePoints.get(module, self.user, show_unrevealed=True)
+        self.assertFalse(staff_module_entry.is_model_answer_revealed)
+
+        student_module_entry = ModulePoints.get(module, self.user, show_unrevealed=False)
+        self.assertFalse(student_module_entry.is_model_answer_revealed)
+        self.assertFalse(model_chapter.can_be_shown_as_module_model_solution(self.user))
+
+        student_exercise_entry = ExercisePoints.get(exercise, self.user, show_unrevealed=False)
+        self.assertEqual((student_exercise_entry.points, student_exercise_entry.completion_points), (0, 0))
+        staff_exercise_entry = ExercisePoints.get(exercise, self.user, show_unrevealed=True)
+        self.assertEqual((staff_exercise_entry.points, staff_exercise_entry.completion_points), (120, 100))
+
+        feedback_rule.currently_revealed = True
+        feedback_rule.save(update_fields=['currently_revealed'])
+        self.assertTrue(ModulePoints.get(module, self.user, show_unrevealed=False).is_model_answer_revealed)
+        self.assertTrue(model_chapter.can_be_shown_as_module_model_solution(self.user))
+
     def test_forced_points(self) -> None:
         self.submission.set_points(5, 10)
         self.submission.status = Submission.STATUS.READY

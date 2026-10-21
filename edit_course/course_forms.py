@@ -8,6 +8,7 @@ from django import forms
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.utils import timezone
+from django.utils.encoding import force_str
 from django.utils.translation import gettext_lazy as _
 from django_colortag.forms import ColorTagForm
 
@@ -71,17 +72,124 @@ class CourseModuleForm(FieldsetModelForm):
             'late_submissions_allowed',
             'late_submission_deadline',
             'late_submission_penalty',
+            'early_submission_bonus_in_use',
+            'early_submission_bonus',
+            'early_submission_deadline',
+            'early_bonus_decay_steps',
             'model_answer',
         ]
         widgets = {
             'opening_time': DateTimeLocalInput,
             'reading_opening_time': DateTimeLocalInput,
+            'early_submission_deadline': DateTimeLocalInput,
             'closing_time': DateTimeLocalInput,
             'late_submission_deadline': DateTimeLocalInput,
+        }
+        labels = {
+            'early_submission_deadline': _('LABEL_EARLY_SUBMISSION_BONUS_FULL_UNTIL'),
+            'early_bonus_decay_steps': _('LABEL_EARLY_BONUS_DECAY_STEPS'),
         }
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+
+        bonus_enabled_field = self.fields['early_submission_bonus_in_use']
+        bonus_enabled = (
+            bonus_enabled_field.to_python(
+                self.data.get(self.add_prefix('early_submission_bonus_in_use'))
+            )
+            if self.is_bound
+            else self.instance.early_submission_bonus_in_use
+        )
+        late_submissions_allowed_field = self.fields['late_submissions_allowed']
+        late_submissions_allowed = (
+            late_submissions_allowed_field.to_python(
+                self.data.get(self.add_prefix('late_submissions_allowed'))
+            )
+            if self.is_bound
+            else self.instance.late_submissions_allowed
+        )
+        for enabled, field_names in (
+            (bonus_enabled, ('early_submission_deadline', 'early_submission_bonus', 'early_bonus_decay_steps')),
+            (late_submissions_allowed, ('late_submission_deadline', 'late_submission_penalty')),
+        ):
+            for name in field_names:
+                field = self.fields[name]
+                field.required = enabled
+                # Bind omitted fields to their initial values rather than parsing a
+                # formatted datetime-local string that may fall in a DST overlap.
+                field.disabled = self.is_bound and not enabled and self.add_prefix(name) not in self.data
+
+        self.fields['early_bonus_decay_steps'].widget.attrs.update({
+            'min': '0',
+            'step': '1',
+        })
+        # Both percentages are fractions between 0 and 1.
+        self.fields['early_submission_bonus'].widget.attrs.update({
+            'step': 'any',
+            'min': '0',
+            'max': '1',
+        })
+        self.fields['late_submission_penalty'].widget.attrs.update({
+            'step': 'any',
+            'min': '0',
+            'max': '1',
+        })
+        # Marks for module_schedule.js: these rows are hidden until the
+        # bonus checkbox is checked, and the late penalty rows until late
+        # submissions are allowed.
+        for field_name in ('early_submission_deadline', 'early_submission_bonus', 'early_bonus_decay_steps'):
+            self.fields[field_name].widget.attrs['data-early-bonus-dependent'] = 'true'
+        for field_name in ('late_submission_deadline', 'late_submission_penalty'):
+            self.fields[field_name].widget.attrs['data-late-penalty-dependent'] = 'true'
+        for field_name in ('reading_opening_time',):
+            self.fields[field_name].widget.attrs['data-reading-opening-dependent'] = 'true'
+
+        self.order_fields([
+            'early_submission_bonus_in_use',
+            'early_submission_bonus',
+            'early_submission_deadline',
+            'early_bonus_decay_steps',
+        ])
+
+        # Form-only checkbox that reveals the reading opening time field.
+        # The model stores only the nullable datetime; the checkbox is
+        # checked when a reading opening time is set.
+        self.fields['reading_opening_in_use'] = forms.BooleanField(
+            label=_('LABEL_READING_OPENING_IN_USE'),
+            required=False,
+            initial=self.instance.reading_opening_time is not None,
+        )
+        self.order_fields(['reading_opening_in_use', 'reading_opening_time'])
+
+        # Schedules of the other modules in this course instance, for the
+        # "copy schedule from another module" helper. Serialized for
+        # module_schedule.js; only names and schedule fields are included.
+        self.other_module_schedules = [
+            {
+                'id': module.id,
+                'name': force_str(module),
+                'reading_opening_time': (
+                    timezone.localtime(module.reading_opening_time)
+                    if module.reading_opening_time is not None else None
+                ),
+                'opening_time': timezone.localtime(module.opening_time),
+                'early_submission_bonus_in_use': module.early_submission_bonus_in_use,
+                'early_submission_bonus': module.early_submission_bonus,
+                'early_submission_deadline': timezone.localtime(
+                    module.early_submission_deadline
+                ),
+                'early_bonus_decay_steps': module.early_bonus_decay_steps,
+                'closing_time': timezone.localtime(module.closing_time),
+                'late_submissions_allowed': module.late_submissions_allowed,
+                'late_submission_deadline': timezone.localtime(
+                    module.late_submission_deadline
+                ),
+                'late_submission_penalty': module.late_submission_penalty,
+            }
+            for module in self.instance.course_instance.course_modules.exclude(
+                id=self.instance.id)
+        ]
 
         from .exercise_forms import RevealRuleForm # pylint: disable=import-outside-toplevel
         self.model_solution_form = RevealRuleForm(
@@ -99,8 +207,22 @@ class CourseModuleForm(FieldsetModelForm):
             { 'legend':_('CONTENT'), 'fields':
              self.get_fields('name','introduction','points_to_pass', 'model_answer') },
             { 'legend':_('REVEAL_MODEL_SOLUTIONS'), 'fields': self.model_solution_form },
-            { 'legend':_('SCHEDULE'), 'fields':self.get_fields('reading_opening_time','opening_time','closing_time',
-                'late_submissions_allowed','late_submission_deadline', 'late_submission_penalty') },
+            { 'legend':_('SCHEDULE'), 'module_schedule': True, 'fields': [
+                *self.get_fields('reading_opening_in_use', 'reading_opening_time'),
+                { 'bordered': True, 'fields': [
+                    self.get_fields('opening_time',
+                                    'early_submission_bonus_in_use'),
+                    self.get_fields('early_submission_bonus',
+                                    'early_submission_deadline',
+                                    'early_bonus_decay_steps'),
+                ] },
+                { 'bordered': True, 'fields': [
+                    self.get_fields('closing_time',
+                                    'late_submissions_allowed'),
+                    self.get_fields('late_submission_penalty',
+                                    'late_submission_deadline'),
+                ] },
+            ] },
         ]
 
     def is_valid(self) -> bool:
@@ -108,6 +230,32 @@ class CourseModuleForm(FieldsetModelForm):
             super().is_valid()
             and self.model_solution_form.is_valid()
         )
+
+    def clean(self):
+        cleaned_data = super().clean()
+        for enabled, field_names in (
+            (
+                cleaned_data.get('early_submission_bonus_in_use'),
+                ('early_submission_deadline', 'early_submission_bonus', 'early_bonus_decay_steps'),
+            ),
+            (
+                cleaned_data.get('late_submissions_allowed'),
+                ('late_submission_deadline', 'late_submission_penalty'),
+            ),
+        ):
+            if not enabled:
+                for field_name in field_names:
+                    if (
+                        cleaned_data.get(field_name) is None
+                        or self.fields[field_name].disabled
+                    ):
+                        # The widget has second precision; keep exact saved instants.
+                        cleaned_data[field_name] = getattr(self.instance, field_name)
+        # The reading opening checkbox only controls the visibility of the
+        # datetime field; when unchecked, no reading opening time is stored.
+        if not cleaned_data.get('reading_opening_in_use'):
+            cleaned_data['reading_opening_time'] = None
+        return cleaned_data
 
     def save(self, *args: Any, **kwargs: Any) -> Any:
         if self.model_solution_form.has_changed():

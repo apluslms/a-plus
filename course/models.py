@@ -2,6 +2,8 @@ import datetime
 import json
 import logging
 import string
+from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, TYPE_CHECKING
 import urllib.request
 import urllib.parse
@@ -14,6 +16,7 @@ from django.contrib.contenttypes.fields import GenericRelation
 from django.contrib.staticfiles import finders
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import F, Q
 from django.db.models.base import DEFERRED
@@ -1398,7 +1401,11 @@ class CourseModule(CourseModuleProto, models.Model):
         default=0.0,
         help_text=_('MODULE_EARLY_SUBMISSION_BONUS_HELPTEXT'),
     )
-    bonus_time_step_hours = models.PositiveIntegerField(default=0)
+    # Number of equal bonus decay steps between the early submission
+    # deadline and the module deadline. Zero means the bonus decays
+    # linearly; one step means the bonus drops to zero immediately at the
+    # early submission deadline.
+    early_bonus_decay_steps = models.IntegerField(default=1, validators=[MinValueValidator(0)])
 
     late_submissions_allowed = models.BooleanField(
         verbose_name=_('LABEL_LATE_SUBMISSIONS_ALLOWED'),
@@ -1463,6 +1470,11 @@ class CourseModule(CourseModuleProto, models.Model):
             )
         if self.opening_time > self.closing_time:
             errors['opening_time'] = _('MODULE_ERROR_OPENING_TIME_AFTER_CLOSING_TIME')
+        if self.early_submission_bonus_in_use:
+            if self.early_submission_deadline <= self.opening_time:
+                errors['early_submission_deadline'] = _('MODULE_ERROR_EARLY_SUBMISSION_DL_BEFORE_OPENING_TIME')
+            elif self.early_submission_deadline >= self.closing_time:
+                errors['early_submission_deadline'] = _('MODULE_ERROR_EARLY_SUBMISSION_DL_AFTER_CLOSING_TIME')
         if self.late_submissions_allowed and self.late_submission_deadline <= self.closing_time:
             errors['late_submission_deadline'] = _('MODULE_ERROR_LATE_SUBMISSION_DL_BEFORE_CLOSING_TIME')
         if self.reading_opening_time and self.reading_opening_time > self.opening_time:
@@ -1471,6 +1483,79 @@ class CourseModule(CourseModuleProto, models.Model):
             errors['model_answer'] = _('MODULE_ERROR_MODEL_ANSWER_CHAPTER_IN_DIFFERENT_COURSE')
         if errors:
             raise ValidationError(errors)
+
+    def get_early_submission_bonus_taper_steps(self):
+        if self.early_bonus_decay_steps <= 0:
+            return 0
+
+        bonus_duration = self.closing_time - self.early_submission_deadline
+        if bonus_duration <= datetime.timedelta(0):
+            return 0
+
+        return self.early_bonus_decay_steps
+
+    def get_early_submission_bonus_tier(
+        self, at_time: datetime.datetime,
+    ) -> Tuple[Fraction, Optional[datetime.datetime]]:
+        if not self.early_submission_bonus_in_use:
+            return Fraction(0), None
+        if at_time < self.early_submission_deadline:
+            return Fraction(1), self.early_submission_deadline
+        microsecond = datetime.timedelta(microseconds=1)
+        if self.early_bonus_decay_steps <= 0:
+            # The bonus decays linearly from the early submission deadline
+            # to the module deadline.
+            if at_time >= self.closing_time:
+                return Fraction(0), None
+            remaining_us = (self.closing_time - at_time) // microsecond
+            duration_us = (self.closing_time - self.early_submission_deadline) // microsecond
+            return Fraction(remaining_us, duration_us), self.closing_time
+
+        # Decay in a fixed number of equal steps between the early
+        # submission deadline and the module deadline. One step means the
+        # bonus drops to zero immediately at the early submission deadline.
+        full_steps = self.get_early_submission_bonus_taper_steps()
+        if not full_steps:
+            return Fraction(0), self.closing_time
+
+        duration_us = (self.closing_time - self.early_submission_deadline) // microsecond
+        elapsed_us = (at_time - self.early_submission_deadline) // microsecond
+        current_step = elapsed_us * full_steps // duration_us
+        bonus_fraction = Fraction(max(0, full_steps - current_step - 1), full_steps)
+        if bonus_fraction == 0:
+            return bonus_fraction, self.closing_time
+
+        tier_end_us = ((current_step + 1) * duration_us + full_steps - 1) // full_steps
+        tier_end = self.early_submission_deadline + datetime.timedelta(microseconds=tier_end_us)
+        return bonus_fraction, tier_end
+
+    @property
+    def early_submission_bonus_percentage(self) -> Decimal:
+        value = Decimal(str(self.early_submission_bonus)).scaleb(2).normalize()
+        if value == value.to_integral():
+            return value.quantize(Decimal(1))
+        return value
+
+    @property
+    def early_submission_bonus_notice(self) -> Optional[Dict[str, Any]]:
+        if not self.early_submission_bonus_in_use or self.early_submission_bonus <= 0:
+            return None
+
+        current_time = timezone.now()
+        bonus_fraction, end_deadline = self.get_early_submission_bonus_tier(current_time)
+        if end_deadline is None or bonus_fraction <= 0:
+            return None
+        if current_time < self.early_submission_deadline:
+            return {
+                'mode': 'full',
+                'percentage': self.early_submission_bonus_percentage,
+                'end_deadline': end_deadline,
+            }
+        return {
+            'mode': 'linear' if self.early_bonus_decay_steps <= 0 else 'stepped',
+            'percentage': self.early_submission_bonus * bonus_fraction * 100,
+            'end_deadline': end_deadline,
+        }
 
     @property
     def default_model_solution_reveal_rule(self):

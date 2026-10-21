@@ -2,6 +2,7 @@ import json
 import threading
 import urllib
 from datetime import datetime, timedelta
+from fractions import Fraction
 from unittest.mock import MagicMock, Mock, patch
 
 from django.conf import settings
@@ -14,7 +15,7 @@ from django.db import connection, transaction
 from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
 from django.test.client import RequestFactory
 from django.urls import reverse
-from django.utils import timezone
+from django.utils import timezone, translation
 from django.utils.datastructures import MultiValueDict
 from rest_framework.test import APIClient
 
@@ -28,15 +29,29 @@ from exercise.exercise_models import build_upload_dir
 from exercise.exercisecollection_models import ExerciseCollection
 from exercise.models import BaseExercise, StaticExercise, \
     ExerciseWithAttachment, Submission, SubmittedFile, LearningObject, \
-    RevealRule, CourseChapter, SubmissionTagging
+    RevealRule, CourseChapter, SubmissionTagging, LTIExercise
+from external_services.models import LTIService
 from exercise.protocol.exercise_page import ExercisePage
 from exercise.reveal_states import ExerciseRevealState, ModuleRevealState
 from exercise.submission_models import PendingSubmission
 from exercise.submission_models import build_upload_dir as build_upload_dir_for_submission_model
 from exercise.tasks import regrade_exercises
+from exercise.templatetags.exercise import percent
 from lib.api.authentication import get_graderauth_submission_params
 from lib.helpers import build_aplus_url, update_url_params
 from aplus.celery import retry_submissions
+
+
+class PercentFilterTest(SimpleTestCase):
+    def test_whole_percentages_are_not_truncated_by_float_precision(self):
+        for percentage in range(101):
+            with self.subTest(percentage=percentage):
+                self.assertEqual(percent(percentage / 100), percentage)
+
+    def test_fractional_percentages_round_to_nearest_integer(self):
+        for value, expected in ((0.294, 29), (0.296, 30)):
+            with self.subTest(value=value):
+                self.assertEqual(percent(value), expected)
 
 
 class InvalidatedSubmissionRetryTest(SimpleTestCase):
@@ -636,6 +651,125 @@ class ExerciseTest(ExerciseTestBase):
         self.late_late_submission_when_late_allowed.set_points(5, 10)
         self.assertAlmostEqual(self.late_late_submission_when_late_allowed.late_penalty_applied, 0.2)
 
+    def test_submission_early_bonus_applied(self):
+        module = self.course_module
+        module.early_submission_bonus_in_use = True
+        module.early_submission_bonus = 0.2
+        module.early_submission_deadline = self.today + (self.tomorrow - self.today) / 2
+
+        self.submission.submission_time = self.today
+        self.submission.set_points(5, 10)
+        self.assertEqual(self.submission.grade, 60)
+        self.submission.set_points(5, 10, no_penalties=True)
+        self.assertEqual(self.submission.grade, 60)
+
+        self.submission.submission_time = module.early_submission_deadline
+        self.submission.set_points(5, 10)
+        self.assertEqual(self.submission.grade, 50)
+
+        self.submission.submission_time = self.today
+        module.early_submission_bonus_in_use = False
+        self.submission.set_points(5, 10)
+        self.assertEqual(self.submission.grade, 50)
+
+        module.early_submission_bonus_in_use = True
+        self.submission.set_points(10, 10)
+        expected_grade = round(self.base_exercise.max_points * 1.2)
+        self.assertEqual(self.submission.grade, expected_grade)
+        self.submission.scale_grade_to(100)
+        self.assertEqual(self.submission.grade, expected_grade)
+        self.submission.scale_grade_to(50)
+        self.assertEqual(self.submission.grade, 60)
+        self.assertEqual(self.submission.manual_assessment_points, 50)
+
+        self.submission.set_points(0.71, 1, no_penalties=True)
+        self.submission.save()
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.service_points, 0)
+        self.assertEqual(self.submission.manual_assessment_points, 71)
+
+    def test_submission_early_bonus_time_steps(self):
+        module = self.course_module
+        module.early_submission_bonus_in_use = True
+        module.early_submission_bonus = 0.2
+        # Decay in 4 equal steps over 4 days: 15%, 10%, 5%, 0%.
+        module.early_bonus_decay_steps = 4
+        module.early_submission_deadline = self.today
+        module.closing_time = self.today + timedelta(days=4)
+
+        self.submission.submission_time = self.today - timedelta(seconds=1)
+        self.submission.set_points(5, 10, no_penalties=True)
+        self.assertEqual(self.submission.grade, 60)
+
+        self.submission.submission_time = self.today
+        self.submission.set_points(5, 10, no_penalties=True)
+        self.assertEqual(self.submission.grade, 58)
+
+        self.submission.submission_time = self.today + timedelta(days=1)
+        self.submission.set_points(5, 10, no_penalties=True)
+        self.assertEqual(self.submission.grade, 55)
+
+        self.submission.submission_time = self.today + timedelta(days=2)
+        self.submission.set_points(5, 10, no_penalties=True)
+        self.assertEqual(self.submission.grade, 52)
+
+        self.submission.submission_time = self.today + timedelta(days=3)
+        self.submission.set_points(5, 10, no_penalties=True)
+        self.assertEqual(self.submission.grade, 50)
+
+    def test_linear_early_bonus_scales_awarded_grade_not_completion(self):
+        module = self.course_module
+        module.early_submission_bonus_in_use = True
+        module.early_submission_bonus = 0.25
+        module.early_submission_deadline = self.today + timedelta(hours=4)
+        module.closing_time = self.today + timedelta(hours=8)
+        module.early_bonus_decay_steps = 0
+
+        for hours, grade, rate in (
+            (4, 100, Fraction(1, 4)),
+            (6, 90, Fraction(1, 8)),
+            (8, 80, Fraction(0)),
+        ):
+            with self.subTest(hours=hours):
+                self.submission.submission_time = self.today + timedelta(hours=hours)
+                self.submission.set_points(8, 10, no_penalties=True)
+                self.assertEqual(self.submission.grade, grade)
+                self.assertEqual(self.submission.completion_points, 80)
+                self.assertEqual(self.submission.applied_early_bonus, rate)
+
+    def test_early_bonus_ends_before_the_late_penalty_starts(self):
+        module = self.course_module_with_late_submissions_allowed
+        module.early_submission_bonus_in_use = True
+        module.early_submission_bonus = 0.4
+        module.early_submission_deadline = self.today + timedelta(hours=4)
+        module.closing_time = self.today + timedelta(hours=8)
+        module.early_bonus_decay_steps = 0
+        module.late_submission_penalty = 0.25
+        submission = self.submission_when_late_allowed
+
+        for submitted_at, bonus, penalty, grade, completion in (
+            (self.today, Fraction(2, 5), None, 112, 80),
+            (self.today + timedelta(hours=6), Fraction(1, 5), None, 96, 80),
+            (module.closing_time, Fraction(0), None, 80, 80),
+            (module.closing_time + timedelta(microseconds=1), Fraction(0), 0.25, 60, 60),
+            (module.late_submission_deadline, Fraction(0), 0.25, 60, 60),
+        ):
+            with self.subTest(submitted_at=submitted_at):
+                submission.submission_time = submitted_at
+                submission.set_points(8, 10)
+                self.assertEqual(submission.applied_early_bonus, bonus)
+                self.assertEqual(submission.late_penalty_applied, penalty)
+                self.assertEqual((submission.grade, submission.completion_points), (grade, completion))
+
+    def test_manual_assessment_retains_outcomes_rounding(self) -> None:
+        self.submission.base_grade = 2.5
+        self.submission.early_submission_bonus_applied = 0.2
+        self.submission.completion_grade = 3
+        self.submission.grade = 3
+        self.submission.grading_data = {'lti_msgid': 'outcomes-message'}
+
+        self.assertEqual(self.submission.manual_assessment_points, 3)
+
     def test_submission_late_conversion(self):
         convert_submission_url = self.late_submission.get_url('submission-approve')
         response = self.client.get(convert_submission_url)
@@ -705,6 +839,50 @@ class ExerciseTest(ExerciseTestBase):
         self.submission.set_ready()
         self.submission.save()
         self.assertEqual(self.submission.status, Submission.STATUS.UNOFFICIAL)
+
+    def test_bonus_on_an_over_limit_submission_counts_only_after_approval(self):
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.4
+        self.course_module.early_submission_deadline = self.today + timedelta(hours=4)
+        self.course_module.save()
+        self.learning_object_category.accept_unofficial_submits = True
+        self.learning_object_category.save()
+        exercise = self.static_exercise
+        exercise.max_submissions = 1
+        exercise.save(update_fields=['max_submissions'])
+
+        official = Submission.objects.create(exercise=exercise, submission_time=self.today)
+        official.submitters.add(self.user.userprofile)
+        official.set_points(4, 10)
+        official.set_ready()
+        official.save()
+        self.assertTrue(exercise.one_has_submissions([self.user.userprofile])[0])
+
+        unofficial = Submission.objects.create(exercise=exercise, submission_time=self.today + timedelta(minutes=1))
+        unofficial.submitters.add(self.user.userprofile)
+        unofficial.set_points(10, 10)
+        unofficial.set_ready()
+        unofficial.save()
+        unofficial.refresh_from_db()
+
+        self.assertEqual(unofficial.status, Submission.STATUS.UNOFFICIAL)
+        self.assertEqual(unofficial.unofficial_submission_type, Submission.UNOFFICAL_SUBMISSION_TYPE.LIMIT_EXCEEDED)
+        self.assertEqual((unofficial.grade, unofficial.completion_points), (70, 50))
+        summary = ExercisePoints.get(exercise, self.user)
+        self.assertEqual(summary.submission_count, 1)
+        self.assertEqual(len(summary.submissions), 2)
+        self.assertEqual(summary.best_submission.id, official.pk)
+        self.assertEqual((summary.official_points, summary.completion_points), (28, 20))
+
+        self.client.force_login(self.teacher)
+        response = self.client.post(unofficial.get_url('submission-approve'))
+        self.assertRedirects(response, unofficial.get_inspect_url(), fetch_redirect_response=False)
+        unofficial.refresh_from_db()
+        self.assertEqual(unofficial.status, Submission.STATUS.READY)
+        summary = ExercisePoints.get(exercise, self.user)
+        self.assertEqual(summary.submission_count, 2)
+        self.assertEqual(summary.best_submission.id, unofficial.pk)
+        self.assertEqual((summary.official_points, summary.completion_points), (70, 50))
 
     def test_submission_unicode_string(self):
         self.assertEqual("1", str(self.submission))
@@ -812,6 +990,79 @@ class ExerciseTest(ExerciseTestBase):
         self.assertEqual(response.status_code, 200)
         response = self.client.get(self.submission_with_two_submitters.get_absolute_url())
         self.assertEqual(response.status_code, 200)
+
+    def test_grader_callback_after_cutoff_awards_bonus_based_on_submission_time(self):
+        cutoff = self.today + timedelta(hours=2)
+        submitted_at = cutoff - timedelta(seconds=1)
+        graded_at = cutoff + timedelta(minutes=5)
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.2
+        self.course_module.early_submission_deadline = cutoff
+        self.course_module.save()
+        self.base_exercise.max_submissions = 0
+        self.base_exercise.save(update_fields=['max_submissions'])
+        self.submission.submission_time = submitted_at
+        self.submission.status = Submission.STATUS.WAITING
+        self.submission.save()
+
+        url = update_url_params(
+            reverse('api:submission-grader', kwargs={'version': 2, 'submission_id': self.submission.pk}),
+            get_graderauth_submission_params(self.submission),
+        )
+        with patch.object(timezone, 'now', return_value=graded_at):
+            response = APIClient().post(url, {'points': 8, 'max_points': 10, 'feedback': 'grader feedback'})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.status, Submission.STATUS.READY)
+        self.assertEqual(self.submission.submission_time, submitted_at)
+        self.assertEqual(self.submission.grading_time, graded_at)
+        self.assertEqual(self.submission.grade, 96)
+        self.assertEqual(self.submission.completion_points, 80)
+
+    def test_automatic_regrading_uses_fresh_grader_points_and_the_original_submission_time(self):
+        cutoff = self.today + timedelta(hours=4)
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.4
+        self.course_module.early_submission_deadline = cutoff
+        self.course_module.closing_time = cutoff + timedelta(hours=8)
+        self.course_module.early_bonus_decay_steps = 4
+        self.course_module.save()
+        self.base_exercise.max_submissions = 0
+        self.base_exercise.service_url = 'http://grader.invalid/regrade'
+        self.base_exercise.save(update_fields=['max_submissions', 'service_url'])
+
+        submitted_at = cutoff + timedelta(hours=2)
+        self.submission.submission_time = submitted_at
+        self.submission.set_points(8, 10)
+        self.submission.set_ready()
+        self.submission.save()
+        self.assertEqual(self.submission.grade, 96)
+
+        grader_response = Mock(headers={}, text=(
+            '<meta name="points" content="5"><meta name="max-points" content="10">'
+            '<div id="exercise">New grader feedback</div>'
+        ))
+        url = self.submission.get_url('submission-re-submit')
+        graded_at = cutoff + timedelta(hours=9)
+        self.client.force_login(self.teacher)
+        with (
+            patch.object(timezone, 'now', return_value=graded_at),
+            patch('lib.remote_page.request_for_response', return_value=grader_response) as grader,
+        ):
+            for attempt in (1, 2):
+                with self.subTest(attempt=attempt):
+                    response = self.client.post(url)
+                    self.assertRedirects(response, self.submission.get_inspect_url(), fetch_redirect_response=False)
+                    self.submission.refresh_from_db()
+                    self.assertEqual(self.submission.status, Submission.STATUS.READY)
+                    self.assertEqual(self.submission.submission_time, submitted_at)
+                    self.assertEqual(self.submission.grading_time, graded_at)
+                    self.assertEqual(self.submission.applied_early_bonus, Fraction(1, 5))
+                    self.assertEqual((self.submission.grade, self.submission.completion_points), (60, 50))
+                    self.assertIn('New grader feedback', self.submission.feedback)
+            self.assertEqual(grader.call_count, 2)
 
     def test_async_grading_rolls_back_grade_and_tags_if_tagging_fails(self) -> None:
         self.submission.feedback = "original feedback"
@@ -944,6 +1195,156 @@ class ExerciseTest(ExerciseTestBase):
         self.assertIsNone(approved_submission.late_penalty_applied)
         self.assertEqual(success.call_args.args[1], "Approved 1")
 
+    def test_exercise_early_submission_bonus_notice(self):
+        early_deadline = timezone.now() - timedelta(hours=1)
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.1
+        self.course_module.early_bonus_decay_steps = 3
+        self.course_module.early_submission_deadline = early_deadline
+        self.course_module.closing_time = early_deadline + timedelta(hours=18)
+        self.course_module.save()
+        self.client.login(username="testUser", password="testPassword")
+
+        response = self.client.get(self.static_exercise.get_absolute_url(), HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+
+        self.assertEqual(response.status_code, 200)
+        response_module = response.context["module"]
+        self.assertEqual(response_module.early_bonus_decay_steps, 3)
+        bonus_notice = response_module.early_submission_bonus_notice
+        self.assertIsNotNone(bonus_notice)
+        self.assertEqual(bonus_notice["mode"], "stepped")
+        self.assertNotContains(response, "10% more points are available")
+        self.assertRegex(
+            response.content.decode(),
+            r"Current early submission bonus: 6[,.]7% until",
+        )
+        self.assertAlmostEqual(bonus_notice["percentage"], 100 * 0.1 * (2 / 3))
+        self.assertEqual(bonus_notice["end_deadline"], early_deadline + timedelta(hours=6))
+
+        # Standalone exercise page sidebar also renders the current early bonus notice.
+        standalone = self.client.get(self.static_exercise.get_absolute_url())
+        self.assertEqual(standalone.status_code, 200)
+        self.assertRegex(
+            standalone.content.decode(),
+            r"Current early submission bonus: 6[,.]7% until",
+        )
+
+        # Crossing the final bonus boundary during rendering must not fall back to the full-bonus banner.
+        just_before_expiry = early_deadline + timedelta(hours=12) - timedelta(microseconds=1)
+        at_expiry = early_deadline + timedelta(hours=12)
+        orig_tier = CourseModule.get_early_submission_bonus_tier
+        tier_calls = 0
+
+        def advancing_tier(module_self, _at_time):
+            nonlocal tier_calls
+            tier_calls += 1
+            return orig_tier(module_self, just_before_expiry if tier_calls == 1 else at_expiry)
+
+        with patch.object(CourseModule, 'get_early_submission_bonus_tier', autospec=True, side_effect=advancing_tier):
+            boundary = self.client.get(
+                self.static_exercise.get_absolute_url(),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+        self.assertEqual(boundary.status_code, 200)
+        self.assertEqual(tier_calls, 1)
+        self.assertNotContains(boundary, "10% more points are available")
+        self.assertRegex(boundary.content.decode(), r"Current early submission bonus: 3[,.]3% until")
+
+    def test_exercise_linear_early_submission_bonus_notice(self):
+        current_time = timezone.now()
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.1
+        self.course_module.early_bonus_decay_steps = 0
+        self.course_module.early_submission_deadline = current_time - timedelta(hours=1)
+        self.course_module.closing_time = current_time + timedelta(hours=2)
+        self.course_module.save()
+        self.client.force_login(self.user)
+
+        with patch('course.models.timezone.now', return_value=current_time):
+            response = self.client.get(
+                self.static_exercise.get_absolute_url(),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertRegex(
+            response.content.decode(),
+            r"The early bonus is currently 6[,.]7%. It will decay linearly to 0%",
+        )
+        self.assertNotContains(response, "Current early submission bonus:")
+        self.assertNotContains(response, "10% more points are available")
+
+        # Tiny positive bonus near the end of linear decay must not display as 0,0%.
+        near_end = self.course_module.closing_time - timedelta(seconds=10)
+        with patch('course.models.timezone.now', return_value=near_end):
+            tiny_response = self.client.get(
+                self.static_exercise.get_absolute_url(),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+        self.assertEqual(tiny_response.status_code, 200)
+        self.assertRegex(
+            tiny_response.content.decode(),
+            r"The early bonus is currently &lt;0[,.]1%. It will decay linearly to 0%",
+        )
+
+    def test_exercise_current_bonus_step_hidden_when_full_bonus_is_available(self):
+        early_deadline = timezone.now() + timedelta(hours=1)
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_bonus_decay_steps = 6
+        self.course_module.early_submission_deadline = early_deadline
+        self.course_module.closing_time = early_deadline + timedelta(hours=18)
+        category = self.static_exercise.category
+        category.confirm_the_level = True
+        category.save(update_fields=['confirm_the_level'])
+        self.client.force_login(self.user)
+
+        for rate, language, notice in (
+            (0.29, 'en', '29% more points are available'),
+            (0.025, 'en', '2,5% more points are available'),
+            (0.025, 'fi', '2,5% enemm\u00e4n pisteit\u00e4'),
+        ):
+            with self.subTest(rate=rate, language=language), translation.override(language):
+                self.course_module.early_submission_bonus = rate
+                self.course_module.save()
+                response = self.client.get(
+                    self.static_exercise.get_absolute_url(),
+                    {'hl': language},
+                    HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers['Content-Language'], language)
+                bonus_notice = response.context["module"].early_submission_bonus_notice
+                self.assertIsNotNone(bonus_notice)
+                self.assertEqual(bonus_notice["mode"], "full")
+                self.assertContains(response, notice)
+
+    def test_exercise_early_submission_bonus_not_shown_when_unavailable(self):
+        self.client.force_login(self.user)
+
+        # No bonus after the early deadline (1 step): unavailable immediately.
+        # Linear decay (0) is available until the module deadline, so it is
+        # covered by the other tests; here only the immediate-unavailable
+        # mode is relevant.
+        for decay_steps, hours_after_early_deadline in ((1, 1),):
+            with self.subTest(decay_steps=decay_steps):
+                early_deadline = timezone.now() - timedelta(hours=hours_after_early_deadline)
+                self.course_module.early_submission_bonus_in_use = True
+                self.course_module.early_submission_bonus = 0.1
+                self.course_module.early_bonus_decay_steps = decay_steps
+                self.course_module.early_submission_deadline = early_deadline
+                self.course_module.closing_time = early_deadline + timedelta(hours=18)
+                self.course_module.save()
+
+                response = self.client.get(
+                    self.static_exercise.get_absolute_url(),
+                    HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+                )
+
+                self.assertEqual(response.status_code, 200)
+                self.assertIsNone(response.context["module"].early_submission_bonus_notice)
+                self.assertNotContains(response, "10% more points are available")
+                self.assertNotContains(response, "Current early submission bonus:")
+
     def test_exercise_staff_views(self) -> None:
         self.other_instance = CourseInstance.objects.create(
             instance_name="Another",
@@ -997,6 +1398,357 @@ class ExerciseTest(ExerciseTestBase):
         self.course_instance.clear_assistants()
         response = self.client.get(list_submissions_url)
         self.assertEqual(response.status_code, 403)
+
+    def test_manual_assessment_uses_original_time_and_excludes_bonus_from_input(self) -> None:
+        deadline = timezone.now() - timedelta(hours=1)
+        original_submission_time = deadline - timedelta(seconds=1)
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.2
+        self.course_module.early_submission_deadline = deadline
+        self.course_module.closing_time = deadline + timedelta(days=2)
+        self.course_module.save()
+
+        self.submission.submission_time = original_submission_time
+        self.submission.set_points(100, 100, no_penalties=True)
+        self.submission.set_ready()
+        self.submission.grading_time = deadline + timedelta(seconds=1)
+        self.submission.save()
+        self.assertEqual(self.submission.grade, 120)
+
+        self.client.login(username="staff", password="staffPassword")
+        inspect_submission_url = self.submission.get_url('submission-inspect')
+        response = self.client.get(inspect_submission_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["form"]["points"].value(), 100)
+        self.assertContains(response, "This submission has a 20% early submission bonus.")
+        points_tooltip = response.context["form"].fields["points"].widget.attrs["title"]
+        self.assertEqual(points_tooltip, "This will <em>override</em> grader points!")
+
+        self.course_module.early_submission_bonus_in_use = False
+        self.course_module.save()
+        response = self.client.post(inspect_submission_url, {
+            "points": 50,
+            "mark_as_final": False,
+            "assistant_feedback": "",
+            "feedback": "",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.grade, 60)
+        self.assertEqual(self.submission.early_submission_bonus_applied, 0.2)
+        self.assertEqual(self.submission.submission_time, original_submission_time)
+
+        response = self.client.get(inspect_submission_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['form']['points'].value(), 50)
+        self.assertContains(response, 'This submission has a 20% early submission bonus.')
+        response = self.client.post(inspect_submission_url, {
+            'points': 50,
+            'mark_as_final': False,
+            'assistant_feedback': '',
+            'feedback': 'Updated feedback',
+        })
+        self.assertEqual(response.status_code, 302)
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.grade, 60)
+        self.assertEqual(self.submission.feedback, 'Updated feedback')
+
+        # Tiny positive bonus (<0.05%) must not render as "0%" in the assessment tooltip.
+        self.submission.early_submission_bonus_applied = 0.0002
+        self.submission.save(update_fields=['early_submission_bonus_applied'])
+        tiny_response = self.client.get(inspect_submission_url)
+        self.assertEqual(tiny_response.status_code, 200)
+        self.assertRegex(
+            tiny_response.content.decode(),
+            r"This submission has a &lt;0[,.]1% early submission bonus\.",
+        )
+
+    def test_manual_regrade_uses_the_exact_saved_taper_rate(self):
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.1
+        self.course_module.early_submission_deadline = self.today + timedelta(hours=6)
+        self.course_module.early_bonus_decay_steps = 3
+        self.course_module.save()
+
+        self.submission.submission_time = self.today + timedelta(hours=13)
+        self.submission.set_points(14, 100)
+        self.submission.set_ready()
+        self.submission.save()
+        self.course_module.early_submission_bonus_in_use = False
+        self.course_module.save()
+
+        self.client.force_login(self.teacher)
+        response = self.client.post(self.submission.get_url('submission-inspect'), {'points': 15})
+
+        self.assertEqual(response.status_code, 302)
+        self.submission.refresh_from_db()
+        # 15 with a 1/30 bonus is exactly 15.5, which rounds to 16. The displayed
+        # float rate loses enough precision that recomputing from it rounds to 15.
+        self.assertEqual(self.submission.applied_early_bonus, Fraction(1, 30))
+        self.assertEqual(self.submission.grade, 16)
+        self.assertEqual(self.submission.completion_points, 15)
+
+    def test_manual_assessment_shows_pending_early_bonus_for_ungraded_submission(self) -> None:
+        deadline = timezone.now() - timedelta(hours=1)
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.2
+        self.course_module.early_submission_deadline = deadline
+        self.course_module.closing_time = deadline + timedelta(days=2)
+        self.course_module.save()
+
+        self.submission.status = Submission.STATUS.WAITING
+        self.submission.grade = 0
+        self.submission.base_grade = None
+        self.submission.early_submission_bonus_applied = None
+        self.submission.submission_time = deadline - timedelta(seconds=1)
+        self.submission.save()
+
+        self.client.login(username="staff", password="staffPassword")
+        inspect_submission_url = self.submission.get_url('submission-inspect')
+        response = self.client.get(inspect_submission_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "This submission has a 20% early submission bonus.")
+        self.assertEqual(
+            response.context["form"].fields["points"].widget.attrs["title"],
+            "This will <em>override</em> grader points!",
+        )
+
+    def test_set_points_skips_early_bonus_when_exercise_does_not_support_it(self) -> None:
+        deadline = timezone.now() + timedelta(hours=1)
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.2
+        self.course_module.early_submission_deadline = deadline
+        self.course_module.closing_time = deadline + timedelta(days=1)
+        self.course_module.save()
+
+        lti_service = LTIService.objects.create(
+            url='http://localhost:8080/lti-no-bonus',
+            consumer_key='key',
+            consumer_secret='secret',
+            menu_label='lti-no-bonus',
+        )
+        lti_exercise = LTIExercise.objects.create(
+            name='External LTI exercise',
+            url='external-lti-no-bonus',
+            course_module=self.course_module,
+            category=self.learning_object_category,
+            lti_service=lti_service,
+            aplus_get_and_post=False,
+            max_points=100,
+        )
+        self.assertFalse(lti_exercise.supports_early_submission_bonus)
+
+        lti_submission = Submission.objects.create(
+            exercise=lti_exercise,
+            submission_time=deadline - timedelta(minutes=1),
+        )
+        lti_submission.submitters.add(self.user.userprofile)
+        self.assertEqual(lti_submission.effective_early_submission_bonus_percentage, 0)
+        lti_submission.set_points(100, 100, no_penalties=True)
+        lti_submission.set_ready()
+        lti_submission.save()
+
+        self.assertEqual(lti_submission.grade, 100)
+        self.assertEqual(lti_submission.completion_points, 100)
+        self.assertIsNone(lti_submission.early_submission_bonus_applied)
+
+        # Even if a staff member manually assesses a non-supporting exercise,
+        # no early bonus should be advertised or applied.
+        self.client.login(username="staff", password="staffPassword")
+        response = self.client.get(lti_submission.get_url('submission-inspect'))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "early submission bonus")
+        self.assertEqual(
+            response.context["form"].fields["points"].widget.attrs["title"],
+            "Possible penalties are not applied - the points are set as given. "
+            "This will <em>override</em> grader points!",
+        )
+
+    def test_manual_assessment_preserves_grade_without_early_bonus(self) -> None:
+        self.client.login(username="staff", password="staffPassword")
+        inspect_submission_url = self.submission.get_url('submission-inspect')
+
+        for service_points, service_max_points, grade, late_penalty in (
+            (100, 100, 80, 0.2),
+            (0, 0, 71, None),
+        ):
+            with self.subTest(late_penalty=late_penalty):
+                self.submission.service_points = service_points
+                self.submission.service_max_points = service_max_points
+                self.submission.grade = grade
+                self.submission.late_penalty_applied = late_penalty
+                self.submission.save()
+
+                response = self.client.get(inspect_submission_url)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.context["form"]["points"].value(), grade)
+
+                response = self.client.post(inspect_submission_url, {
+                    "points": grade,
+                    "mark_as_final": False,
+                    "assistant_feedback": "",
+                    "feedback": "Updated feedback",
+                })
+                self.assertEqual(response.status_code, 302)
+                self.submission.refresh_from_db()
+                self.assertEqual(self.submission.grade, grade)
+                self.assertEqual(self.submission.late_penalty_applied, late_penalty)
+                self.assertEqual(self.submission.service_points, service_points)
+                self.assertEqual(self.submission.service_max_points, service_max_points)
+                self.assertEqual(self.submission.feedback, "Updated feedback")
+
+    def test_manual_assessment_can_reduce_extra_credit(self) -> None:
+        self.submission.set_points(120, 100, no_penalties=True, allow_extra_credit=True)
+        self.submission.save()
+        self.client.login(username='staff', password='staffPassword')
+        url = self.submission.get_url('submission-inspect')
+
+        response = self.client.get(url)
+        self.assertEqual(response.context['form']['points'].value(), 120)
+        self.assertEqual(response.context['form']['points'].field.widget.attrs['max'], 120)
+
+        for points, status, grade in ((120, 302, 120), (110, 200, 120), (100, 302, 100)):
+            with self.subTest(points=points):
+                response = self.client.post(url, {'points': points, 'feedback': 'Updated feedback'})
+                self.assertEqual(response.status_code, status)
+                self.submission.refresh_from_db()
+                self.assertEqual(self.submission.grade, grade)
+                self.assertEqual(self.submission.feedback, 'Updated feedback')
+
+    def test_manual_assessment_initial_zero_points_records_early_bonus(self) -> None:
+        deadline = timezone.now() - timedelta(hours=1)
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.2
+        self.course_module.early_submission_deadline = deadline
+        self.course_module.closing_time = deadline + timedelta(days=2)
+        self.course_module.save()
+
+        self.submission.status = Submission.STATUS.WAITING
+        self.submission.grade = 0
+        self.submission.base_grade = None
+        self.submission.early_submission_bonus_applied = None
+        self.submission.submission_time = deadline - timedelta(seconds=1)
+        self.submission.save()
+
+        self.client.login(username='staff', password='staffPassword')
+        url = self.submission.get_url('submission-inspect')
+        response = self.client.post(url, {
+            'points': 0,
+            'mark_as_final': False,
+            'assistant_feedback': 'Initial review',
+            'feedback': '',
+        })
+        self.assertEqual(response.status_code, 302)
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.status, Submission.STATUS.READY)
+        self.assertEqual(self.submission.early_submission_bonus_applied, 0.2)
+
+        self.course_module.early_submission_bonus_in_use = False
+        self.course_module.save()
+        response = self.client.post(url, {
+            'points': 80,
+            'mark_as_final': False,
+            'assistant_feedback': 'Raised points',
+            'feedback': '',
+        })
+        self.assertEqual(response.status_code, 302)
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.grade, 96)
+        self.assertEqual(self.submission.early_submission_bonus_applied, 0.2)
+
+    def test_manual_assessment_of_a_waiting_submission_uses_its_original_taper_tier(self):
+        cutoff = self.today + timedelta(hours=4)
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.4
+        self.course_module.early_submission_deadline = cutoff
+        self.course_module.closing_time = cutoff + timedelta(hours=8)
+        self.course_module.early_bonus_decay_steps = 4
+        self.course_module.save()
+        self.submission.submission_time = cutoff + timedelta(hours=1)
+        self.submission.status = Submission.STATUS.WAITING
+        self.submission.save()
+        self.assertIsNone(self.submission.early_submission_bonus_applied)
+
+        self.client.force_login(self.teacher)
+        assessed_at = cutoff + timedelta(hours=9)
+        with patch.object(timezone, 'now', return_value=assessed_at):
+            response = self.client.post(self.submission.get_url('submission-inspect'), {'points': 80})
+
+        self.assertEqual(response.status_code, 302)
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.status, Submission.STATUS.READY)
+        self.assertEqual(self.submission.applied_early_bonus, Fraction(3, 10))
+        self.assertEqual((self.submission.grade, self.submission.completion_points), (104, 80))
+
+    def test_approve_penalized_submission_preserves_original_bonus_state(self) -> None:
+        deadline = self.today + timedelta(hours=6)
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.2
+        self.course_module.early_submission_deadline = deadline
+        self.course_module.late_submissions_allowed = True
+        self.course_module.late_submission_deadline = self.tomorrow + timedelta(days=1)
+        self.course_module.late_submission_penalty = 0.5
+        self.course_module.save()
+
+        # Early unofficial (limit exceeded) submission keeps its stored bonus even after bonus is disabled.
+        early_unofficial = Submission.objects.create(exercise=self.base_exercise)
+        early_unofficial.submitters.add(self.user.userprofile)
+        early_unofficial.submission_time = self.today
+        early_unofficial.set_points(80, 100)
+        early_unofficial.status = Submission.STATUS.UNOFFICIAL
+        early_unofficial.unofficial_submission_type = Submission.UNOFFICAL_SUBMISSION_TYPE.LIMIT_EXCEEDED
+        early_unofficial.save()
+        self.assertEqual(early_unofficial.early_submission_bonus_applied, 0.2)
+
+        self.course_module.early_submission_bonus_in_use = False
+        self.course_module.save()
+        early_unofficial.approve_penalized_submission()
+        early_unofficial.save()
+        early_unofficial.refresh_from_db()
+        self.assertEqual(early_unofficial.status, Submission.STATUS.READY)
+        self.assertEqual(early_unofficial.grade, 96)
+        self.assertEqual(early_unofficial.early_submission_bonus_applied, 0.2)
+
+        # Late submission with no stored bonus must not receive a bonus if the early deadline is later moved forward.
+        late_submission = Submission.objects.create(exercise=self.base_exercise)
+        late_submission.submitters.add(self.user.userprofile)
+        late_submission.submission_time = self.tomorrow + timedelta(hours=1)
+        late_submission.set_points(80, 100)
+        late_submission.set_ready()
+        late_submission.save()
+        self.assertEqual(late_submission.grade, 40)
+        self.assertIsNone(late_submission.early_submission_bonus_applied)
+
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_deadline = self.tomorrow + timedelta(hours=12)
+        self.course_module.closing_time = self.tomorrow + timedelta(days=2)
+        self.course_module.save()
+        late_submission.approve_penalized_submission()
+        late_submission.save()
+        late_submission.refresh_from_db()
+        self.assertEqual(late_submission.grade, 80)
+        self.assertIsNone(late_submission.early_submission_bonus_applied)
+
+    def test_approval_preserves_exact_taper_rounding_without_a_penalty(self) -> None:
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.1
+        self.course_module.early_submission_deadline = self.today + timedelta(hours=6)
+        self.course_module.early_bonus_decay_steps = 3
+        self.course_module.save()
+
+        self.submission.submission_time = self.today + timedelta(hours=13)
+        self.submission.set_points(15, 100)
+        self.submission.status = Submission.STATUS.UNOFFICIAL
+        self.submission.save()
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.grade, 16)
+
+        self.submission.approve_penalized_submission()
+        self.submission.save()
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.status, Submission.STATUS.READY)
+        self.assertEqual(self.submission.grade, 16)
+        self.assertEqual(self.submission.completion_points, 15)
 
     def test_post_grading_effects_wait_for_commit(self) -> None:
         for status in (Submission.STATUS.READY, Submission.STATUS.UNOFFICIAL):
@@ -1195,6 +1947,133 @@ class ExerciseTest(ExerciseTestBase):
         self.assertEqual(current_submission.status, Submission.STATUS.WAITING)
         self.assertTrue(PendingSubmission.objects.filter(pk=pending.pk).exists())
 
+    def test_collection_regrades_bonus_free_completion_without_a_grade_change(self) -> None:
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.25
+        self.course_module.early_submission_deadline = self.today + (self.tomorrow - self.today) / 2
+        self.course_module.save()
+        source_category = LearningObjectCategory.objects.create(
+            name='Collection source', course_instance=self.course_module.course_instance,
+        )
+        source_exercise = StaticExercise.objects.create(
+            name='Source exercise', url='collection-source', course_module=self.course_module,
+            category=source_category, max_points=100,
+        )
+        collection = ExerciseCollection.objects.create(
+            name='Exercise collection', url='exercise-collection', course_module=self.course_module,
+            category=self.hidden_learning_object_category, target_category=source_category,
+            max_points=50, max_submissions=1,
+        )
+        source = Submission.objects.create(exercise=source_exercise, submission_time=self.today)
+        source.submitters.add(self.user.userprofile)
+        source.set_points(80, 100, no_penalties=True)
+        source.set_ready()
+        source.save()
+
+        submission = Submission.objects.get(exercise=collection)
+        self.assertEqual(submission.grade, 50)
+        self.assertEqual(submission.completion_points, 40)
+
+        submission.set_points(50, 50, no_penalties=True, early_bonus=0)
+        submission.save()
+        collection.check_submission(self.user)
+        submission.refresh_from_db()
+        self.assertEqual(submission.grade, 50)
+        self.assertEqual(submission.completion_points, 40)
+        self.assertIsNone(submission.base_grade)
+
+        source.submission_time = self.course_module.early_submission_deadline
+        source.set_points(100, 100, no_penalties=True)
+        source.save()
+        submission.refresh_from_db()
+        self.assertEqual(submission.grade, 50)
+        self.assertEqual(submission.completion_points, 50)
+
+    def test_collection_masks_unrevealed_completion_and_hides_early_bonus_notice(self) -> None:
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.2
+        self.course_module.early_submission_deadline = timezone.now() + timedelta(hours=1)
+        self.course_module.closing_time = timezone.now() + timedelta(days=1)
+        self.course_module.save()
+        feedback_rule = RevealRule.objects.create(
+            trigger=RevealRule.TRIGGER.MANUAL,
+            currently_revealed=False,
+        )
+        source_category = LearningObjectCategory.objects.create(
+            name='Unrevealed collection source', course_instance=self.course_module.course_instance,
+        )
+        source_exercise = StaticExercise.objects.create(
+            name='Hidden source exercise', url='hidden-collection-source',
+            course_module=self.course_module, category=source_category,
+            max_points=100, submission_feedback_reveal_rule=feedback_rule,
+        )
+        collection = ExerciseCollection.objects.create(
+            name='Exercise collection', url='hidden-exercise-collection',
+            course_module=self.course_module, category=self.hidden_learning_object_category,
+            target_category=source_category, max_points=50, max_submissions=1,
+        )
+        source = Submission.objects.create(exercise=source_exercise)
+        source.submitters.add(self.user.userprofile)
+        source.set_points(100, 100, no_penalties=True)
+        source.set_ready()
+        source.save()
+
+        submission = Submission.objects.get(exercise=collection)
+        self.assertEqual((submission.grade, submission.completion_points), (0, 0))
+
+        feedback_rule.currently_revealed = True
+        feedback_rule.save(update_fields=['currently_revealed'])
+        collection.check_submission(self.user)
+        submission.refresh_from_db()
+        self.assertEqual((submission.grade, submission.completion_points), (60, 50))
+
+        # Unofficial submissions in the target category must not contribute
+        # points to the collection total.
+        unofficial_category = LearningObjectCategory.objects.create(
+            name='Unofficial collection source',
+            course_instance=self.course_module.course_instance,
+            accept_unofficial_submits=True,
+        )
+        unofficial_exercise = StaticExercise.objects.create(
+            name='Unofficial source exercise',
+            url='unofficial-collection-source',
+            course_module=self.course_module,
+            category=unofficial_category,
+            max_points=100,
+        )
+        unofficial_collection = ExerciseCollection.objects.create(
+            name='Unofficial exercise collection',
+            url='unofficial-exercise-collection',
+            course_module=self.course_module,
+            category=self.hidden_learning_object_category,
+            target_category=unofficial_category,
+            max_points=50,
+            max_submissions=1,
+        )
+        unofficial_source = Submission.objects.create(
+            exercise=unofficial_exercise,
+            status=Submission.STATUS.UNOFFICIAL,
+            grade=100,
+            completion_grade=100,
+        )
+        unofficial_source.submitters.add(self.user.userprofile)
+        unofficial_collection.check_submission(self.user)
+        unofficial_collection_sub = Submission.objects.get(exercise=unofficial_collection)
+        self.assertEqual((unofficial_collection_sub.grade, unofficial_collection_sub.completion_points), (0, 0))
+
+        self.assertFalse(collection.supports_early_submission_bonus)
+        self.client.force_login(self.user)
+        with (
+            translation.override('en'),
+            patch('exercise.views.ExerciseView._load_exercisecollection', return_value={}),
+        ):
+            response = self.client.get(
+                collection.get_absolute_url(), {'hl': 'en'}, HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(response.context['module'].early_submission_bonus_notice)
+        self.assertNotContains(response, '20% more points are available')
+
     def test_invalidated_collection_grading_is_frozen_until_revalidation(self) -> None:
         collection = ExerciseCollection.objects.create(
             name="Exercise collection",
@@ -1219,7 +2098,7 @@ class ExerciseTest(ExerciseTestBase):
         original_values = Submission.objects.values().get(pk=submission.pk)
 
         with (
-            patch.object(ExerciseCollection, 'get_points', return_value=8),
+            patch.object(ExerciseCollection, '_get_point_totals', return_value=(8, 7)),
             patch.object(ExerciseCollection, '_generate_grading_data', return_value=(
                 {"source": "updated"}, "updated feedback",
             )),
@@ -1237,6 +2116,7 @@ class ExerciseTest(ExerciseTestBase):
         self.assertEqual(Submission.objects.filter(exercise=collection).count(), 1)
         self.assertEqual(submission.status, Submission.STATUS.READY)
         self.assertEqual(submission.grade, 8)
+        self.assertEqual(submission.completion_points, 7)
         self.assertEqual(submission.grading_data, {"source": "updated"})
         self.assertEqual(submission.feedback, "updated feedback")
 
@@ -1779,6 +2659,71 @@ class ExerciseTest(ExerciseTestBase):
 
         completion_test_base_exercise.delete()
 
+    def test_reveal_rules_ignore_early_submission_bonus(self):
+        deadline = self.today + (self.tomorrow - self.today) / 2
+        module = CourseModule.objects.create(
+            course_instance=self.course_instance,
+            name='Bonus reveal module',
+            url='bonus-reveal',
+            opening_time=self.yesterday,
+            closing_time=self.tomorrow,
+            early_submission_bonus_in_use=True,
+            early_submission_bonus=0.2,
+            early_submission_deadline=deadline,
+        )
+        first_exercise, second_exercise = (
+            BaseExercise.objects.create(
+                name=name,
+                url=name,
+                course_module=module,
+                category=self.learning_object_category,
+                max_points=100,
+                max_submissions=0,
+            )
+            for name in ('first', 'second')
+        )
+        first_submission, second_submission = (
+            Submission.objects.create(exercise=exercise, status=Submission.STATUS.READY)
+            for exercise in (first_exercise, second_exercise)
+        )
+        first_submission.submitters.add(self.user.userprofile)
+        second_submission.submitters.add(self.user.userprofile)
+        first_submission.submission_time = self.today
+        second_submission.submission_time = deadline
+        second_submission.set_points(80, 100, no_penalties=True)
+        second_submission.save()
+        feedback_rule = RevealRule.objects.create(trigger=RevealRule.TRIGGER.MANUAL, currently_revealed=True)
+        second_exercise.submission_feedback_reveal_rule = feedback_rule
+        second_exercise.save(update_fields=['submission_feedback_reveal_rule'])
+
+        for trigger in (RevealRule.TRIGGER.COMPLETION, RevealRule.TRIGGER.DEADLINE_OR_FULL_POINTS):
+            with self.subTest(trigger=trigger):
+                rule = RevealRule(trigger=trigger)
+
+                first_submission.set_points(85, 100, no_penalties=True)
+                first_submission.save()
+                self.assertEqual(first_submission.grade, 102)
+                self.assertFalse(rule.is_revealed(ExerciseRevealState(first_exercise, self.user), self.today))
+
+                first_submission.set_points(100, 100, no_penalties=True)
+                first_submission.save()
+                self.assertEqual(first_submission.grade, 120)
+                self.assertTrue(rule.is_revealed(ExerciseRevealState(first_exercise, self.user), self.today))
+                self.assertFalse(rule.is_revealed(ModuleRevealState(module, self.user), self.today))
+
+                second_submission.set_points(100, 100, no_penalties=True)
+                second_submission.save()
+                self.assertTrue(rule.is_revealed(ModuleRevealState(module, self.user), self.today))
+
+                feedback_rule.currently_revealed = False
+                feedback_rule.save(update_fields=['currently_revealed'])
+                self.assertFalse(rule.is_revealed(ModuleRevealState(module, self.user), self.today))
+
+                feedback_rule.currently_revealed = True
+                feedback_rule.save(update_fields=['currently_revealed'])
+                second_submission.set_points(80, 100, no_penalties=True)
+                second_submission.save()
+
     def test_module_reveal_state(self):
         course_module_chapter = CourseChapter.objects.create(
             name="test course chapter",
@@ -1887,6 +2832,86 @@ class ExerciseTest(ExerciseTestBase):
         final_submission.set_revalidated()
         final_submission.save()
         self.assertTrue(reveal_rule.is_revealed(ModuleRevealState(self.course_module, self.user)))
+
+    def test_reveal_states_ignore_unofficial_unconfirmed_hidden_and_confirm_level_points(self) -> None:
+        unofficial_cat = LearningObjectCategory.objects.create(
+            name='Unofficial reveal category',
+            course_instance=self.course_instance,
+            accept_unofficial_submits=True,
+        )
+        confirm_cat = LearningObjectCategory.objects.create(
+            name='Confirm level reveal category',
+            course_instance=self.course_instance,
+            confirm_the_level=True,
+            points_to_pass=10,
+        )
+        module = CourseModule.objects.create(
+            course_instance=self.course_instance,
+            name='Reveal edge cases module',
+            url='reveal-edge-cases',
+            opening_time=self.yesterday,
+            closing_time=self.tomorrow,
+        )
+        unofficial_ex = BaseExercise.objects.create(
+            name='Unofficial exercise',
+            url='reveal-unofficial-ex',
+            course_module=module,
+            category=unofficial_cat,
+            max_points=50,
+            max_submissions=1,
+        )
+        confirm_ex = BaseExercise.objects.create(
+            name='Confirm level exercise',
+            url='reveal-confirm-ex',
+            course_module=module,
+            category=confirm_cat,
+            max_points=50,
+            max_submissions=1,
+        )
+        hidden_ex = BaseExercise.objects.create(
+            name='Hidden exercise',
+            url='reveal-hidden-ex',
+            course_module=module,
+            category=self.learning_object_category,
+            status=LearningObject.STATUS.HIDDEN,
+            max_points=50,
+            max_submissions=1,
+        )
+        unconfirmed_ex = BaseExercise.objects.create(
+            name='Unconfirmed exercise',
+            url='reveal-unconfirmed-ex',
+            course_module=module,
+            category=self.learning_object_category,
+            max_points=50,
+            max_submissions=1,
+        )
+
+        # Submit full points to unofficial, hidden, and unconfirmed exercises,
+        # while confirm_ex has 0 points so module children remain unconfirmed.
+        for ex, status, grade in (
+            (unofficial_ex, Submission.STATUS.UNOFFICIAL, 50),
+            (confirm_ex, Submission.STATUS.READY, 0),
+            (hidden_ex, Submission.STATUS.READY, 50),
+            (unconfirmed_ex, Submission.STATUS.READY, 50),
+        ):
+            sub = Submission.objects.create(
+                exercise=ex,
+                status=status,
+                grade=grade,
+                completion_grade=grade,
+            )
+            sub.submitters.add(self.user.userprofile)
+
+        self.assertEqual(ExerciseRevealState(unofficial_ex, self.user).get_points(), 0)
+        self.assertEqual(ModuleRevealState(module, self.user).get_points(), 0)
+
+        # Once confirm_ex passes, confirm_ex itself still does not count toward
+        # ModuleRevealState.get_points(), while unconfirmed_ex (50) now counts.
+        confirm_sub = Submission.objects.get(exercise=confirm_ex)
+        confirm_sub.grade = 50
+        confirm_sub.completion_grade = 50
+        confirm_sub.save(update_fields=['grade', 'completion_grade'])
+        self.assertEqual(ModuleRevealState(module, self.user).get_points(), 50)
 
     def test_annotate_submitter_points(self):
         points_test_base_exercise_1 = BaseExercise.objects.create(

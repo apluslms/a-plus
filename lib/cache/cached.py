@@ -152,6 +152,7 @@ class ProxyManager:
         self.new_keys.update(key for proxy in proxies for key in proxy._keys)
         for proxy in proxies:
             proxy._manager = self
+            self.new_proxies.append(proxy)
 
     def resolve(self, proxies: Iterable[CacheBase], depth: int = 1) -> None:
         """Resolve given proxies. Depth is how many layers (child proxies) down should be resolved. Negative depth

@@ -4,6 +4,7 @@ from typing import Any, Optional, Tuple
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.http.request import HttpRequest
+from django.utils import timezone
 from pylti1p3.grade import Grade
 from pylti1p3.contrib.django import DjangoMessageLaunch, DjangoCacheDataStorage, DjangoDbToolConf
 from pylti1p3.lineitem import LineItem
@@ -11,6 +12,7 @@ from pylti1p3.message_launch import TLaunchData
 from pylti1p3.exception import LtiException, LtiServiceException
 
 from course.models import CourseInstance
+from lib.api.constants import LTI_COMPLETION_SCORE
 from lib.localization_syntax import pick_localized
 
 
@@ -91,10 +93,11 @@ def send_lti_points(request, submission):
         )
         return
 
+    launch_data = launch.get_launch_data()
     try:
-        username = launch.get_launch_data()['https://purl.imsglobal.org/spec/lti/claim/ext']['user_username']
+        username = launch_data['https://purl.imsglobal.org/spec/lti/claim/ext']['user_username']
     except (KeyError, TypeError):
-        username = launch.get_launch_data()['email']
+        username = launch_data['email']
 
     try:
         user = User.objects.get(username=username)
@@ -103,44 +106,51 @@ def send_lti_points(request, submission):
         return
 
     # Moodle does not have gradebook entries for teachers - don't send result if submitter is a teacher
-    is_course_teacher = exercise.course_instance.is_teacher(user)
-    if not is_course_teacher:
-        entry = ExercisePoints.get(exercise, user)
-        best_submission = entry.best_submission
-        if best_submission is None:
-            return
-        ags = launch.get_ags()
-        grade = Grade()
-        (grade.set_score_given(best_submission.points)
-            .set_timestamp(best_submission.date.strftime('%Y-%m-%dT%H:%M:%S+0000'))
-            .set_score_maximum(exercise.max_points)
-            .set_activity_progress('Completed')
-            .set_grading_progress('FullyGraded')
-            .set_user_id(launch.get_launch_data().get('sub')))
+    if exercise.course_instance.is_teacher(user):
+        return
 
-        # Check for lineitem existence and remake if not found
-        e = submission.exercise
-        line_item = LineItem()
-        line_item.set_tag(str(e.id)).set_score_maximum(e.max_points).set_label(pick_localized(str(e), 'en'))
-        ags.find_or_create_lineitem(line_item)
+    # This timestamp orders grade updates, not submissions.
+    grade = Grade().set_timestamp(timezone.now().isoformat(timespec='microseconds'))
+    entry = ExercisePoints.get(exercise, user)
+    best_submission = entry.best_submission
+    if best_submission is None:
+        return
 
-        try:
-            ags.put_grade(grade, line_item)
-        except LtiServiceException as exc:
-            # At least Moodle sends a 409 when trying to save
-            # a grade with same timestamp as an existing grade
-            if exc.response.status_code == 409:
-                logger.info("Grade for submission has already been saved through LTI; continuing")
-            else:
-                logger.exception(
-                    "LTI Tool could not send grade to the Platform. "
-                    "Tool user id: %s. Tool exercise id: %s. "
-                    "Grade userId: %s. Grade timestamp: %s. "
-                    "Line item id: %s. Line item tag: %s. ",
-                    str(user.pk),
-                    str(exercise.pk),
-                    str(grade.get_user_id()),
-                    str(grade.get_timestamp()),
-                    str(line_item.get_id()),
-                    str(line_item.get_tag()),
-                )
+    ags = launch.get_ags()
+    (grade.set_score_given(best_submission.points)
+        .set_score_maximum(exercise.max_points)
+        .set_activity_progress('Completed')
+        .set_grading_progress('FullyGraded')
+        .set_user_id(launch_data.get('sub')))
+    claims = {'submission': {'submittedAt': best_submission.date.isoformat(timespec='microseconds')}}
+    if entry.completion_points != best_submission.points:
+        claims[LTI_COMPLETION_SCORE] = entry.completion_points
+    grade.set_extra_claims(claims)
+
+    # Check for lineitem existence and remake if not found
+    line_item = LineItem()
+    (line_item.set_tag(str(exercise.id))
+        .set_score_maximum(exercise.max_points)
+        .set_label(pick_localized(str(exercise), 'en')))
+    ags.find_or_create_lineitem(line_item)
+
+    try:
+        ags.put_grade(grade, line_item)
+    except LtiServiceException as exc:
+        # At least Moodle sends a 409 when trying to save
+        # a grade with same timestamp as an existing grade
+        if exc.response.status_code == 409:
+            logger.info("Grade for submission has already been saved through LTI; continuing")
+        else:
+            logger.exception(
+                "LTI Tool could not send grade to the Platform. "
+                "Tool user id: %s. Tool exercise id: %s. "
+                "Grade userId: %s. Grade timestamp: %s. "
+                "Line item id: %s. Line item tag: %s. ",
+                str(user.pk),
+                str(exercise.pk),
+                str(grade.get_user_id()),
+                str(grade.get_timestamp()),
+                str(line_item.get_id()),
+                str(line_item.get_tag()),
+            )

@@ -170,8 +170,7 @@ class LtiModuleView(LtiSessionMixin, ModuleView):
     template_name = "lti_tool/lti_module.html"
 
     def get(self, request, *args, **kwargs):
-        learningobjects = LearningObject.objects.filter(course_module=self.module)
-        learningobjects_dict = { obj.id: obj for obj in learningobjects }
+        learningobjects_dict = {obj.id: obj for obj in self.module.learning_objects.all()}
         self.children = list(self.children)
         for exercise in self.children:
             if isinstance(exercise, LearningObjectEntryBase):

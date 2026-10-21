@@ -16,7 +16,7 @@ class PercentField(models.FloatField):
     """
     def clean(self, value, model_instance):
         value = super().clean(value, model_instance)
-        if value and (value < 0.0 or value > 1.0):
+        if value is not None and not 0.0 <= value <= 1.0:
             raise exceptions.ValidationError(
                 _('ERROR_NUMBER_MUST_BE_BETWEEN_0_AND_1')
             )
