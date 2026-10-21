@@ -383,7 +383,7 @@ class SubmissionEntry(CommonPointData, SubmissionEntryBase):
 
 ExerciseEntryType = TypeVar("ExerciseEntryType", bound="LearningObjectPoints")
 class LearningObjectPoints(CommonPointData, LearningObjectEntryBase["ModulePoints", "LearningObjectPoints"]):
-    KEY_PREFIX = "exercisepoints"
+    KEY_PREFIX = "exercisepoints_v2"
     NUM_PARAMS = 2
     INVALIDATORS = [
         (Submission, [post_delete, post_save], with_user_ids(model_exercise_as_iterable)),
@@ -591,6 +591,8 @@ class ExercisePoints(LearningObjectPoints):
     submissions: List[SubmissionEntry] = field(default_factory=list) #pylint: disable=invalid-field-call
     _true_best_submission: Optional[SubmissionEntry]
     _best_submission: Optional[SubmissionEntry]
+    _true_completion_points: int
+    _completion_points: int
     graded: bool
     unofficial: bool
     unofficial_submission_type: Optional[str]
@@ -604,6 +606,7 @@ class ExercisePoints(LearningObjectPoints):
     show_zero_points_immediately: Optional[bool]
 
     best_submission = RevealableAttribute[Optional[SubmissionEntry]]()
+    completion_points = RevealableAttribute[int]()
 
     @property
     def official_points(self) -> int:
@@ -706,6 +709,7 @@ class ExercisePoints(LearningObjectPoints):
         # Augment submission data.
         final_submission = None
         last_submission = None
+        best_completion = {Submission.STATUS.READY: 0, Submission.STATUS.UNOFFICIAL: 0}
 
         if self.grading_mode == BaseExercise.GRADING_MODE.BEST:
             is_better_than = has_more_points
@@ -718,6 +722,10 @@ class ExercisePoints(LearningObjectPoints):
             ready = submission.status == Submission.STATUS.READY
             unofficial = submission.status == Submission.STATUS.UNOFFICIAL
             invalidated = submission.status == Submission.STATUS.INVALIDATED
+            if ready or unofficial:
+                best_completion[submission.status] = max(
+                    best_completion[submission.status], submission.completion_points,
+                )
             if ready or invalidated or submission.status in (
                 Submission.STATUS.WAITING,
                 Submission.STATUS.INITIALIZED,
@@ -821,6 +829,13 @@ class ExercisePoints(LearningObjectPoints):
         self._best_submission = self._true_best_submission
         self._points = self._true_points
         self._passed = self._true_passed
+        if final_submission is None:
+            self._true_completion_points = 0
+        elif self.forced_points or self.grading_mode == BaseExercise.GRADING_MODE.LAST:
+            self._true_completion_points = final_submission.completion_points
+        else:
+            self._true_completion_points = best_completion[final_submission.status]
+        self._completion_points = self._true_completion_points
 
         if self.submissions:
             # Check the reveal rule now that all submissions for the exercise have been iterated.
@@ -839,6 +854,7 @@ class ExercisePoints(LearningObjectPoints):
         if not is_revealed:
             self._best_submission = last_submission
             self._points = 0
+            self._completion_points = 0
             self._passed = False
 
         self.feedback_revealed = is_revealed
@@ -866,7 +882,7 @@ EitherExerciseEntry = Union[LearningObjectPoints, ExercisePoints]
 
 ModuleEntryType = TypeVar("ModuleEntryType", bound="ModulePoints")
 class ModulePoints(DifficultyStats, ModuleEntryBase[LearningObjectPoints]):
-    KEY_PREFIX = "modulepoints"
+    KEY_PREFIX = "modulepoints_v2"
     NUM_PARAMS = 2
     INVALIDATORS = [
         (RevealRule, [post_delete, post_save], with_user_ids(model_module)),
@@ -990,7 +1006,7 @@ class ModulePoints(DifficultyStats, ModuleEntryBase[LearningObjectPoints]):
 
 CachedPointsDataType = TypeVar("CachedPointsDataType", bound="CachedPointsData")
 class CachedPointsData(CachedDataBase[ModulePoints, EitherExerciseEntry, CategoryPoints, Totals]):
-    KEY_PREFIX: ClassVar[str] = 'instancepoints'
+    KEY_PREFIX: ClassVar[str] = 'instancepoints_v2'
     NUM_PARAMS: ClassVar[int] = 2
     INVALIDATORS = []
     user_id: InitVar[int]

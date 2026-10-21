@@ -52,6 +52,10 @@ class ExerciseCollection(BaseExercise):
     def is_submittable(self):
         return True
 
+    @property
+    def supports_early_submission_bonus(self) -> bool:
+        return False
+
 
     # Calculates the sum of best submissions in target category
     #
@@ -59,8 +63,13 @@ class ExerciseCollection(BaseExercise):
     #  * Timing doesn't allow submissions
     #  * Target category doesn't have exercises with points
     #
-    def get_points(self, user, no_scaling=False):
+    def get_points(self, user: User, no_scaling: bool = False) -> int | float | None:
+        totals = self._get_point_totals(user, no_scaling)
+        return totals[0] if totals is not None else None
+
+    def _get_point_totals(self, user: User, no_scaling: bool = False) -> tuple[int | float, int | float] | None:
         total_points = 0
+        completion_points = 0
         tc_max_points = self.target_category_maxpoints
         max_points = self.max_points
 
@@ -79,18 +88,22 @@ class ExerciseCollection(BaseExercise):
             return None
 
         for entry in ExercisePoints.get_many(self.exercises, user):
-            if entry.best_submission is not None:
+            if entry.best_submission is not None and not entry.unofficial:
                 total_points += entry.best_submission.points
+                completion_points += min(entry.completion_points, entry.max_points)
 
         if timing == self.TIMING.LATE:
-            total_points = round(total_points * (1 - self.course_module.late_submission_penalty))
+            penalty_factor = 1 - self.course_module.late_submission_penalty
+            total_points = round(total_points * penalty_factor)
+            completion_points = round(completion_points * penalty_factor)
 
         if tc_max_points == max_points or no_scaling:
-            return total_points
+            return total_points, completion_points
 
-        total_points = total_points / (tc_max_points / max_points)
-
-        return total_points
+        return (
+            total_points * max_points / tc_max_points,
+            completion_points * max_points / tc_max_points,
+        )
 
 
     # Used when staff forces regrading
@@ -100,42 +113,39 @@ class ExerciseCollection(BaseExercise):
 
 
     # Updates submission for ExerciseCollection
-    # Updated submission is saved only if grade has changed
+    # Updated submission is saved only if its grade or completion data has changed
     # Parameters:
     #   * no_update: Doesn't update grade if submission exists
     #   * forced: Updates submission even if grade hasn't changed
     #
-    def check_submission(self, user, no_update=False, forced=False):
-
-        if no_update and self.is_submitted(user) and not forced:
+    def check_submission(self, user: User, no_update: bool = False, forced: bool = False) -> None:
+        current_submission = self.get_submissions_for_student(user.userprofile).first()
+        if current_submission is not None and (
+            current_submission.status == Submission.STATUS.INVALIDATED or (no_update and not forced)
+        ):
             return
 
-        # Create new submission or use previous
-        if not self.is_submitted(user):
-            current_submission = Submission.objects.create(
-            exercise=self,
-            feedback="",
-            grade=-1,
-            )
-            current_submission.clean()
-            current_submission.save()
-        else:
-            submissions = self.get_submissions_for_student(user.userprofile)
-            current_submission = submissions[0]
-
-        if current_submission.status == Submission.STATUS.INVALIDATED:
+        totals = self._get_point_totals(user)
+        if totals is None:
             return
-
-        new_grade = self.get_points(user)
-
-        if new_grade == current_submission.grade and not forced:
+        new_grade, new_completion = map(int, totals)
+        if current_submission is None:
+            current_submission = Submission.objects.create(exercise=self)
+        elif (
+            not forced
+            and new_grade == current_submission.grade
+            and new_completion == current_submission.completion_grade
+            and current_submission.base_grade is None
+            and current_submission.early_submission_bonus_applied is None
+        ):
             return
-
 
         grading_data, feedback = self._generate_grading_data(user.userprofile)
 
-
         current_submission.grade = new_grade
+        current_submission.completion_grade = new_completion
+        current_submission.base_grade = None
+        current_submission.early_submission_bonus_applied = None
         current_submission.submission_time = timezone.now()
         current_submission.status = Submission.STATUS.READY
         current_submission.submitters.set([user.userprofile])

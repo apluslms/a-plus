@@ -635,6 +635,10 @@ class BaseExercise(LearningObject):
         return True
 
     @property
+    def supports_early_submission_bonus(self) -> bool:
+        return True
+
+    @property
     def default_submission_feedback_reveal_rule(self) -> RevealRule:
         """
         The reveal rule to be used when `submission_feedback_reveal_rule` has
@@ -1315,6 +1319,10 @@ class LTIExercise(BaseExercise):
         if url and url.startswith('//') or '://' in url:
             return url
         return self.lti_service.get_final_url(url)
+
+    @property
+    def supports_early_submission_bonus(self) -> bool:
+        return self.aplus_get_and_post
 
     @property
     def can_regrade(self):

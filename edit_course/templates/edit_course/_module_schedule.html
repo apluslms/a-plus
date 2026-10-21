@@ -1,0 +1,51 @@
+{% load i18n tz %}
+{% get_current_timezone as module_schedule_timezone %}
+<div id="module-schedule-copy" class="d-flex align-items-center gap-1 flex-wrap mb-1" hidden>
+    <label for="module-copy-source" class="text-body-secondary text-nowrap">{% translate "MODULE_SCHEDULE_COPY_FROM" %}</label>
+    <select id="module-copy-source" class="form-select form-select-sm w-auto mw-100"></select>
+    <button type="button" id="module-copy-apply" class="btn btn-outline-primary btn-sm"
+        title="{% translate 'MODULE_SCHEDULE_COPY_APPLY' %}" aria-label="{% translate 'MODULE_SCHEDULE_COPY_APPLY' %}">
+        <i class="bi-check-lg" aria-hidden="true"></i>
+    </button>
+</div>
+<div id="module-schedule-charts" class="border rounded p-2 mb-3 bg-body-tertiary" data-time-zone="{{ module_schedule_timezone }}" hidden>
+    <div class="d-flex align-items-center justify-content-between flex-wrap mb-1">
+        <strong>{% translate "MODULE_SCHEDULE_TIMELINE_TITLE" %}</strong>
+        <div id="module-schedule-shift" class="d-flex align-items-center gap-1 flex-wrap" hidden>
+            <span class="small text-body-secondary me-1 text-nowrap">{% translate "MODULE_EARLY_BONUS_TIMELINE_SHIFT" %}</span>
+            <button type="button" id="module-shift-week-back" class="btn btn-outline-secondary btn-sm"
+                title="{% translate 'MODULE_EARLY_BONUS_TIMELINE_SHIFT_WEEK_BACK' %}" aria-label="{% translate 'MODULE_EARLY_BONUS_TIMELINE_SHIFT_WEEK_BACK' %}">
+                <i class="bi-chevron-double-left" aria-hidden="true"></i>
+            </button>
+            <button type="button" id="module-shift-day-back" class="btn btn-outline-secondary btn-sm"
+                title="{% translate 'MODULE_EARLY_BONUS_TIMELINE_SHIFT_DAY_BACK' %}" aria-label="{% translate 'MODULE_EARLY_BONUS_TIMELINE_SHIFT_DAY_BACK' %}">
+                <i class="bi-chevron-left" aria-hidden="true"></i>
+            </button>
+            <button type="button" id="module-shift-hour-back" class="btn btn-outline-secondary btn-sm"
+                title="{% translate 'MODULE_EARLY_BONUS_TIMELINE_SHIFT_HOUR_BACK' %}" aria-label="{% translate 'MODULE_EARLY_BONUS_TIMELINE_SHIFT_HOUR_BACK' %}">
+                <i class="bi-chevron-compact-left" aria-hidden="true"></i>
+            </button>
+            <button type="button" id="module-shift-hour-forward" class="btn btn-outline-secondary btn-sm"
+                title="{% translate 'MODULE_EARLY_BONUS_TIMELINE_SHIFT_HOUR_FORWARD' %}" aria-label="{% translate 'MODULE_EARLY_BONUS_TIMELINE_SHIFT_HOUR_FORWARD' %}">
+                <i class="bi-chevron-compact-right" aria-hidden="true"></i>
+            </button>
+            <button type="button" id="module-shift-day-forward" class="btn btn-outline-secondary btn-sm"
+                title="{% translate 'MODULE_EARLY_BONUS_TIMELINE_SHIFT_DAY_FORWARD' %}" aria-label="{% translate 'MODULE_EARLY_BONUS_TIMELINE_SHIFT_DAY_FORWARD' %}">
+                <i class="bi-chevron-right" aria-hidden="true"></i>
+            </button>
+            <button type="button" id="module-shift-week-forward" class="btn btn-outline-secondary btn-sm"
+                title="{% translate 'MODULE_EARLY_BONUS_TIMELINE_SHIFT_WEEK_FORWARD' %}" aria-label="{% translate 'MODULE_EARLY_BONUS_TIMELINE_SHIFT_WEEK_FORWARD' %}">
+                <i class="bi-chevron-double-right" aria-hidden="true"></i>
+            </button>
+            <span class="small text-body-secondary ms-2 me-1 text-nowrap">{% translate "MODULE_EARLY_BONUS_TIMELINE_RESET" %}</span>
+            <input type="time" id="module-reset-time" class="form-control form-control-sm w-auto text-nowrap"
+                aria-label="{% translate 'MODULE_EARLY_BONUS_TIMELINE_RESET' %}" style="min-width: 6.5rem;">
+            <button type="button" id="module-reset-apply" class="btn btn-outline-primary btn-sm"
+                title="{% translate 'MODULE_EARLY_BONUS_TIMELINE_RESET_APPLY' %}" aria-label="{% translate 'MODULE_EARLY_BONUS_TIMELINE_RESET_APPLY' %}">
+                <i class="bi-check-lg" aria-hidden="true"></i>
+            </button>
+        </div>
+    </div>
+    <div id="module-schedule-timeline" class="mb-2 overflow-x-auto"></div>
+    <div id="module-schedule-points" class="overflow-x-auto"></div>
+</div>

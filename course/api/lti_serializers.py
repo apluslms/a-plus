@@ -1,7 +1,11 @@
+import math
+from typing import Any
+
 from rest_framework import serializers
 from rest_framework.reverse import reverse
 
 from exercise.models import LTI1p3Exercise
+from lib.api.constants import LTI_COMPLETION_SCORE
 
 
 class LTILineItemSerializer(serializers.Serializer):
@@ -25,6 +29,10 @@ class LTILineItemSerializer(serializers.Serializer):
         )
 
 
+class LTISubmissionSerializer(serializers.Serializer):
+    submittedAt = serializers.DateTimeField(required=False, allow_null=True) # noqa: N815
+
+
 class LTIScoresSerializer(serializers.Serializer):
     """
     Serializer for LTI 'scores' message associated with a line item.
@@ -32,8 +40,37 @@ class LTIScoresSerializer(serializers.Serializer):
     """
     # Disabling linter warnings for mixedCase (N815) because the names come from LTI spec.
     timestamp = serializers.DateTimeField()
-    scoreGiven = serializers.FloatField() # noqa: N815
-    scoreMaximum = serializers.FloatField() # noqa: N815
+    scoreGiven = serializers.FloatField(required=False, allow_null=True, min_value=0) # noqa: N815
+    scoreMaximum = serializers.FloatField(required=False, allow_null=True, min_value=0) # noqa: N815
     activityProgress = serializers.CharField() # noqa: N815
     gradingProgress = serializers.CharField() # noqa: N815
     userId = serializers.CharField() # noqa: N815
+    submission = LTISubmissionSerializer(required=False, allow_null=True)
+
+    def get_fields(self):
+        fields = super().get_fields()
+        fields[LTI_COMPLETION_SCORE] = serializers.FloatField(
+            source='completion_score', required=False, min_value=0,
+        )
+        return fields
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        score_given = attrs.get('scoreGiven')
+        score_maximum = attrs.get('scoreMaximum')
+        if score_given is not None and not math.isfinite(score_given):
+            raise serializers.ValidationError({'scoreGiven': 'Must be a finite number.'})
+        if score_maximum is not None and not math.isfinite(score_maximum):
+            raise serializers.ValidationError({'scoreMaximum': 'Must be a finite number.'})
+        if score_given is not None:
+            if score_maximum is None:
+                raise serializers.ValidationError({'scoreMaximum': 'Required when scoreGiven is provided.'})
+            if score_maximum <= 0:
+                raise serializers.ValidationError({'scoreMaximum': 'Must be positive when scoreGiven is provided.'})
+        completion_score = attrs.get('completion_score')
+        if completion_score is not None and (
+            score_given is None or not math.isfinite(completion_score) or completion_score > score_given
+        ):
+            raise serializers.ValidationError({
+                LTI_COMPLETION_SCORE: 'Must be a finite number between zero and scoreGiven.',
+            })
+        return attrs

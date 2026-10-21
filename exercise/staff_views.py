@@ -287,7 +287,7 @@ class InspectSubmissionView(SubmissionBaseView, BaseFormView):
 
     def get_initial(self):
         return {
-            "points": self.submission.grade,
+            "points": self.submission.manual_assessment_points,
             "assistant_feedback": self.submission.assistant_feedback,
             "feedback": self.submission.feedback,
             "mark_as_final": self.submission.force_exercise_points,
@@ -297,6 +297,9 @@ class InspectSubmissionView(SubmissionBaseView, BaseFormView):
         kwargs = super().get_form_kwargs()
         kwargs["exercise"] = self.exercise
         kwargs["help_texts_to_tooltips"] = True
+        kwargs["has_early_submission_bonus"] = (
+            self.submission.effective_early_submission_bonus_percentage > 0
+        )
         return kwargs
 
     def get_success_url(self) -> str:
@@ -315,8 +318,20 @@ class InspectSubmissionView(SubmissionBaseView, BaseFormView):
         assistant_feedback = form.cleaned_data["assistant_feedback"]
         feedback = form.cleaned_data["feedback"]
 
-        self.submission.set_points(form.cleaned_data["points"],
-            self.exercise.max_points, no_penalties=True)
+        ungraded = (
+            not self.submission.is_graded
+            and self.submission.base_grade is None
+            and self.submission.grade == 0
+            and self.submission.late_penalty_applied is None
+            and self.submission.service_max_points == 0
+        )
+        if "points" in form.changed_data or ungraded:
+            early_bonus = None
+            if self.submission.is_graded or self.submission.base_grade is not None:
+                early_bonus = self.submission.applied_early_bonus
+            self.submission.set_points(
+                form.cleaned_data["points"], self.exercise.max_points, no_penalties=True, early_bonus=early_bonus,
+            )
         self.submission.force_exercise_points = form.cleaned_data["mark_as_final"]
         self.submission.grader = self.profile
         self.submission.assistant_feedback = assistant_feedback
@@ -618,9 +633,9 @@ class CreateSubmissionView(ExerciseMixin, BaseRedirectView):
         sub = Submission.objects.create(exercise=self.exercise)
         sub.submitters.set(form.cleaned_students)
         sub.feedback = form.cleaned_data.get("feedback")
+        sub.submission_time = form.cleaned_data.get("submission_time")
         sub.set_points(form.cleaned_data.get("points"),
             self.exercise.max_points, no_penalties=True)
-        sub.submission_time = form.cleaned_data.get("submission_time")
         sub.grader = self.profile
         sub.grading_time = timezone.now()
         sub.set_ready()

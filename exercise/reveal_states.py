@@ -93,7 +93,9 @@ class ExerciseRevealState(BaseRevealState):
         self.max_deviation: Optional[DeadlineRuleDeviation] = None
 
     def get_points(self) -> Optional[int]:
-        return self.cache.points
+        if not self.cache.graded or self.cache.unofficial:
+            return 0
+        return self.cache.completion_points
 
     def get_max_points(self) -> Optional[int]:
         return self.cache.max_points
@@ -138,7 +140,7 @@ class ModuleRevealState(BaseRevealState):
     def __init__(self, module: Union[CourseModule, ModulePoints], student: Optional[User] = None):
         if isinstance(module, CourseModule):
             from .cache.points import CachedPoints # pylint: disable=import-outside-toplevel
-            cached_points = CachedPoints(module.course_instance, student, True)
+            cached_points = CachedPoints(module.course_instance, student)
             self.module_id = module.id
             cached_module, _, _, _ = cached_points.find(module)
             self.module = cached_module
@@ -173,8 +175,17 @@ class ModuleRevealState(BaseRevealState):
         return max(deadlines)
 
     def get_points(self) -> Optional[int]:
-        points = sum(exercise.points for exercise in self.exercises)
-        return points
+        return sum(
+            min(exercise._completion_points, exercise.max_points)
+            for exercise in self.exercises
+            if (
+                not exercise.confirm_the_level
+                and exercise.is_visible()
+                and exercise.graded
+                and not exercise.unofficial
+                and not exercise._unconfirmed
+            )
+        )
 
     def get_max_points(self) -> Optional[int]:
         return self.module.max_points

@@ -78,7 +78,7 @@ $(function () {
         input.setCustomValidity('');
         let isOutOfRange = false;
         if (input.value !== '' && !isNaN(value)) {
-          if (!isNaN(maxPoints) && value > maxPoints) {
+          if (!isNaN(maxPoints) && value > maxPoints && value !== Number(input.dataset.extraCreditPoints)) {
             // Show the translated server error instead of the native message
             input.setCustomValidity(input.dataset.maxPointsError || '');
             isOutOfRange = true;

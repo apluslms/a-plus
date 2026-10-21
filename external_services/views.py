@@ -210,13 +210,17 @@ class LTI1p3TokenView(BaseView):
     access_mode = ACCESS.ANONYMOUS
 
     def post(self, request, *args, **kwargs):
-        validator = LTI1p3TokenValidator()
-        server = OIDCServer(
-            validator,
-            token_generator=tokens.signed_token_generator(
+        def generate_token(oauth_request):
+            sign_token = tokens.signed_token_generator(
                 settings.APLUS_AUTH_LOCAL['PRIVATE_KEY'],
                 issuer=build_aplus_url(''),
-            ),
+                sub=oauth_request.client.client_id,
+            )
+            return sign_token(oauth_request)
+
+        server = OIDCServer(
+            LTI1p3TokenValidator(),
+            token_generator=generate_token,
             token_expires_in=settings.LTI_TOKEN_LIFETIME,
         )
 

@@ -1,4 +1,5 @@
 import logging
+from fractions import Fraction
 
 from django.utils import timezone
 
@@ -13,6 +14,10 @@ from .renderers import LTIOutcomeResponseRenderer
 logger = logging.getLogger('aplus.external_services.api')
 
 
+def _round_half_up(points: Fraction) -> int:
+    return int(points + Fraction(1, 2))
+
+
 class LTIOutcomeSerializer(serializers.Serializer):
     # parameters that are parsed from the XML of the request body
     version = serializers.CharField(default='1.0')
@@ -25,18 +30,26 @@ class LTIOutcomeSerializer(serializers.Serializer):
 
     def create(self, validated_data):
         exercise = validated_data['exercise']
+        score = validated_data['score']
         submission = Submission.objects.create(
             exercise=exercise,
             status=Submission.STATUS.READY,
-            grade=int(validated_data['score'] * exercise.max_points + 0.5),
-            # +0.5 for rounding to the nearest integer since int() truncates down
             grading_time=timezone.now(),
             grading_data={
-                'score': validated_data['score'],
+                'score': score,
                 'lti_msgid': validated_data['msgid'],
                 'sourced_id': validated_data['sourced_id'],
             },
         )
+        points = Fraction(str(score)) * exercise.max_points
+        submission.set_points(
+            points, exercise.max_points, no_penalties=True, round_grade=_round_half_up, early_bonus=0,
+        )
+        submission.service_points = _round_half_up(points)
+        submission.save(update_fields=[
+            'grade', 'base_grade', 'completion_grade', 'early_submission_bonus_applied',
+            'service_points', 'service_max_points',
+        ])
         # the submission must be saved before its many-to-many field submitters may be updated
         submission.submitters.add(validated_data['submitter'])
         return submission

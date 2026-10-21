@@ -1,6 +1,7 @@
 import itertools
 import json
 import logging
+from fractions import Fraction
 from functools import partial
 import os
 from typing import IO, Any, Dict, Iterable, List, Optional, Tuple, TYPE_CHECKING, Callable
@@ -431,6 +432,13 @@ class Submission(SubmissionProto, models.Model):
         verbose_name=_('LABEL_GRADE'),
         default=0,
     )
+    base_grade = models.FloatField(blank=True, null=True)
+    completion_grade = models.IntegerField(blank=True, null=True)
+    # Exact unpenalized completion for tools that report it separately from awarded points.
+    completion_base_grade = models.TextField(blank=True, null=True)
+    early_submission_bonus_applied = PercentField(blank=True, null=True)
+    # Keep the exact rate for recalculations, separately from the displayed percentage.
+    early_submission_bonus_fraction = models.TextField(blank=True, null=True)
     grading_time = models.DateTimeField(
         verbose_name=_('LABEL_GRADING_TIME'),
         blank=True, null=True,
@@ -662,23 +670,69 @@ class Submission(SubmissionProto, models.Model):
         """
         Remove the late penalty and set the status to ready for this submission.
 
-        The points of this submission are reset based on the original service points.
-        This method is used to approve a late or unofficial submission as
-        a normal, graded submission.
+        Recalculate from the original points only if necessary. Approving an
+        unofficial submission without a penalty must not change its grade.
         """
-        self.set_points(self.service_points, self.service_max_points, no_penalties=True)
+        has_score = self.is_graded or self.base_grade is not None
+        if has_score and not self.late_penalty_applied:
+            self.late_penalty_applied = None
+            self.set_ready(approve_unofficial=True)
+            return
+
+        early_bonus = self.applied_early_bonus if has_score else None
+        points: int | float = self.service_points
+        max_points: int | float = self.service_max_points
+        preserve_service_points = False
+        if self.base_grade is not None:
+            service_base = (
+                Fraction(self.service_points) * self.exercise.max_points / Fraction(self.service_max_points)
+                if self.service_max_points
+                else Fraction(0)
+            )
+            if float(service_base) != self.base_grade:
+                points = self.base_grade
+                max_points = self.exercise.max_points
+                preserve_service_points = True
+        original_service_points = self.service_points
+        original_service_max_points = self.service_max_points
+        original_completion = self.completion_points
+        self.set_points(
+            points,
+            max_points,
+            no_penalties=True,
+            allow_extra_credit=points > max_points,
+            early_bonus=early_bonus,
+            completion_base_grade=(
+                Fraction(self.completion_base_grade) if self.completion_base_grade is not None else None
+            ),
+        )
+        if preserve_service_points:
+            self.service_points = original_service_points
+            self.service_max_points = original_service_max_points
+        if self.completion_base_grade is not None:
+            self.completion_grade = max(self.completion_points, original_completion)
         self.set_ready(approve_unofficial=True)
 
-    def set_points(self, points, max_points, no_penalties=False):
+    def set_points( # pylint: disable=too-many-arguments
+        self, points: int | float | Fraction, max_points: int | float, no_penalties: bool = False,
+        *, allow_extra_credit: bool = False, round_grade: Callable[[Fraction], int] = round,
+        early_bonus: Fraction | float | None = None,
+        completion_base_grade: Fraction | None = None,
+    ) -> None:
         """
         Sets the points and maximum points for this submissions. If the given
         maximum points are different than the ones for the exercise this
         submission is for, the points will be scaled.
+        Points may exceed max_points only when allow_extra_credit is True.
+        round_grade determines how the adjusted grade is rounded to an integer.
 
         The method also checks if the submission is late and if it is, by
         default applies the late_submission_penalty set for the
-        exercise.course_module. If no_penalties is True, the penalty is not
-        applied.
+        exercise.course_module. An enabled early submission bonus is applied
+        based on the submission timestamp unless early_bonus supplies a rate.
+        If no_penalties is True, the late penalty is not applied.
+        completion_base_grade may override the bonus-free score, in exercise-scale
+        points before any local late penalty.
         """
         if self.status == self.STATUS.INVALIDATED:
             raise ValueError("Invalidated submissions cannot have their points set")
@@ -688,8 +742,7 @@ class Submission(SubmissionProto, models.Model):
         if max_points == 0 and points > 0:
             max_points = exercise.max_points
 
-        # The given points must be between zero and max points
-        assert 0 <= points <= max_points
+        assert 0 <= points and 0 <= max_points and (allow_extra_credit or points <= max_points)
 
         # If service max points is zero, then exercise max points must be zero
         # too because otherwise adjusted_grade would be ambiguous.
@@ -701,10 +754,21 @@ class Submission(SubmissionProto, models.Model):
         self.late_penalty_applied = None
 
         # Scale the given points to the maximum points for the exercise
-        if max_points > 0:
-            adjusted_grade = (1.0 * exercise.max_points * points / max_points)
+        base_grade = Fraction(0)
+        if max_points:
+            base_grade = Fraction(str(points)) * exercise.max_points / Fraction(str(max_points))
+        self.base_grade = float(base_grade)
+
+        if early_bonus is None:
+            if exercise.supports_early_submission_bonus:
+                bonus_fraction, _ = exercise.course_module.get_early_submission_bonus_tier(self.submission_time)
+                bonus = Fraction(str(exercise.course_module.early_submission_bonus)) * bonus_fraction
+            else:
+                bonus = Fraction(0)
         else:
-            adjusted_grade = 0.0
+            bonus = Fraction(str(early_bonus))
+        self.early_submission_bonus_applied = float(bonus) or None
+        self.early_submission_bonus_fraction = str(bonus) if bonus else None
 
         if not no_penalties:
             timing,_ = exercise.get_timing(self.submitters.all(), self.submission_time)
@@ -713,7 +777,6 @@ class Submission(SubmissionProto, models.Model):
                     exercise.course_module.late_submission_penalty if
                     exercise.course_module.late_submissions_allowed else 0
                 )
-                adjusted_grade -= (adjusted_grade * self.late_penalty_applied)
             elif timing == exercise.TIMING.UNOFFICIAL:
                 self.status = self.STATUS.UNOFFICIAL
                 self.unofficial_submission_type = self.UNOFFICAL_SUBMISSION_TYPE.DEADLINE_PASSED
@@ -721,15 +784,66 @@ class Submission(SubmissionProto, models.Model):
                 self.status = self.STATUS.UNOFFICIAL
                 self.unofficial_submission_type = self.UNOFFICAL_SUBMISSION_TYPE.LIMIT_EXCEEDED
 
-        self.grade = round(adjusted_grade)
+        penalty_factor = 1 - Fraction(str(self.late_penalty_applied or 0))
+        self.grade = round_grade(base_grade * (1 + bonus) * penalty_factor)
+        if completion_base_grade is None:
+            self.completion_base_grade = None
+            completion_base_grade = base_grade
+        else:
+            self.completion_base_grade = str(completion_base_grade)
+        self.completion_grade = round_grade(completion_base_grade * penalty_factor)
 
         # Finally check that the grade is in bounds after all the math.
-        assert 0 <= self.grade <= self.exercise.max_points
+        assert 0 <= self.grade and (
+            allow_extra_credit or self.grade <= round_grade(exercise.max_points * (1 + bonus))
+        )
+
+    @property
+    def applied_early_bonus(self) -> Fraction:
+        # Older submissions may have only the displayed float rate.
+        return Fraction(self.early_submission_bonus_fraction or str(self.early_submission_bonus_applied or 0))
+
+    @property
+    def early_submission_bonus_percentage(self):
+        return (self.early_submission_bonus_applied or 0) * 100
+
+    @property
+    def effective_early_submission_bonus_percentage(self) -> float:
+        if self.is_graded or self.base_grade is not None:
+            return self.early_submission_bonus_percentage
+        if not self.exercise.supports_early_submission_bonus:
+            return 0
+        bonus_fraction, _ = self.exercise.course_module.get_early_submission_bonus_tier(self.submission_time)
+        return float(Fraction(str(self.exercise.course_module.early_submission_bonus)) * bonus_fraction) * 100
+
+    @property
+    def completion_points(self):
+        if self.completion_grade is not None:
+            return self.completion_grade
+        if not self.early_submission_bonus_applied or self.base_grade is None:
+            return self.grade
+        return round(self.base_grade - self.base_grade * (self.late_penalty_applied or 0))
+
+    @property
+    def manual_assessment_points(self) -> int:
+        if not self.early_submission_bonus_applied or self.base_grade is None:
+            return self.grade
+        if (
+            self.completion_grade is not None and not self.late_penalty_applied
+            and isinstance(self.grading_data, dict) and 'lti_msgid' in self.grading_data
+        ):
+            return self.completion_grade
+        return round(self.base_grade)
 
     def scale_grade_to(self, percentage):
         percentage = float(percentage)/100
         self.grade = round(max(self.grade*percentage,0))
-        self.grade = min(self.grade,self.exercise.max_points)
+        if self.base_grade is not None:
+            self.base_grade = max(self.base_grade * percentage, 0)
+        if self.completion_grade is not None:
+            self.completion_grade = round(max(self.completion_grade * percentage, 0))
+        if self.completion_base_grade is not None:
+            self.completion_base_grade = str(Fraction(self.completion_base_grade) * Fraction(str(max(percentage, 0))))
 
     def set_waiting(self):
         if self.status == self.STATUS.INVALIDATED:
@@ -818,6 +932,21 @@ class Submission(SubmissionProto, models.Model):
             pending.delete()
         except PendingSubmission.DoesNotExist:
             pass
+
+class LTIAGSState(models.Model):
+    """Track the active LTI attempt separately from the grade kept by A+."""
+
+    exercise = models.ForeignKey(exercise_models.LTI1p3Exercise, on_delete=models.CASCADE, related_name='+')
+    submitter = models.ForeignKey(UserProfile, on_delete=models.CASCADE, related_name='+')
+    timestamp = models.DateTimeField(null=True)
+    submitted_at = models.DateTimeField(null=True)
+    completed = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('exercise', 'submitter'), name='unique_lti_ags_exercise_submitter'),
+        ]
+
 
 class SubmissionTagging(models.Model):
     tag = models.ForeignKey(SubmissionTag,

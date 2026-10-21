@@ -55,6 +55,30 @@
 			<dt>{% translate "DEADLINE" %}</dt>
 			<dd class="exercise-info-deadline">{{ exercise.course_module.closing_time }}</dd>
 
+			{% if exercise.supports_early_submission_bonus %}
+				{% with bonus_notice=exercise.course_module.early_submission_bonus_notice %}
+					{% if bonus_notice %}
+						{% translate "LABEL_EARLY_SUBMISSION_BONUS" as early_bonus_label %}
+						<dt>{{ early_bonus_label|capfirst }}</dt>
+						<dd class="exercise-info-early-bonus">
+							{% if bonus_notice.mode == "linear" %}
+								{% blocktranslate trimmed with bonus=bonus_notice.percentage|bonus_percent:"1" deadline=bonus_notice.end_deadline %}
+									CURRENT_EARLY_SUBMISSION_BONUS_LINEAR -- {{ bonus }}, {{ deadline }}
+								{% endblocktranslate %}
+							{% elif bonus_notice.mode == "stepped" %}
+								{% blocktranslate trimmed with bonus=bonus_notice.percentage|bonus_percent:"1" deadline=bonus_notice.end_deadline %}
+									CURRENT_EARLY_SUBMISSION_BONUS -- {{ bonus }}, {{ deadline }}
+								{% endblocktranslate %}
+							{% else %}
+								{% blocktranslate trimmed with bonus=bonus_notice.percentage deadline=bonus_notice.end_deadline %}
+									EARLY_SUBMISSION_BONUS_AVAILABLE -- {{ bonus }}, {{ deadline }}
+								{% endblocktranslate %}
+							{% endif %}
+						</dd>
+					{% endif %}
+				{% endwith %}
+			{% endif %}
+
 			{% if summary.personal_deadline %}
 			<dt>{% translate "PERSONAL_EXTENDED_DEADLINE" %}</dt>
 			<dd class="exercise-info-extended-deadline">

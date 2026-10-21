@@ -181,6 +181,8 @@ class OAuth2ScopeChecker(ABC):
     Defines check_token_scope to verify if provided bearer token has
     sufficient privileges to access the view.
     '''
+    oauth_client_id: str | None = None
+
     @abstractmethod
     def check_token_scope(self, scopes: List[str]) -> bool:
         '''
@@ -194,30 +196,31 @@ class OAuth2TokenPermission(Permission):
     Permission controlled by OAuth2 Bearer tokens.
     '''
     def has_permission(self, request: HttpRequest, view: OAuth2ScopeChecker) -> bool:
-        token = request.headers.get('Authorization')
-        if not token:
-            logger.warning("Missing authorization token")
-            return False
-        token = token.split(' ')
-        if len(token) < 2:
+        parts = request.headers.get('Authorization', '').split()
+        if len(parts) != 2 or parts[0].lower() != 'bearer':
             logger.warning("Invalid authorization token")
             return False
-        token = token[1]
 
         # Check if token is known and is valid for the purpose
         pemkey = settings.APLUS_AUTH_LOCAL['PUBLIC_KEY']
         try:
             data = jwt.decode(
-                token,
+                parts[1],
                 pemkey,
                 algorithms=["RS256"],
+                options={"require": ["sub", "exp"]},
             )
-        except (jwt.exceptions.InvalidSignatureError, jwt.ExpiredSignatureError, jwt.InvalidAudienceError) as e:
+        except jwt.InvalidTokenError as e:
             logger.error("LTI 1.3: Bearer token decoding failed: %s", str(e))
             return False
 
-        if not view.check_token_scope(data.get('scope', '').split()):
-            logger.warning("Insufficient bearer token scope: %s", token)
+        client_id = data['sub']
+        scope = data.get('scope')
+        if not isinstance(client_id, str) or not client_id or not isinstance(scope, str):
+            return False
+        if not view.check_token_scope(scope.split()):
+            logger.warning("Insufficient bearer token scope for client %s", client_id)
             return False
 
+        view.oauth_client_id = client_id
         return True

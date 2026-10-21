@@ -5,6 +5,7 @@ from django import template
 from django.contrib.auth.models import User
 from django.db import models
 from django.template.context import Context
+from django.template.defaultfilters import floatformat
 from django.utils import timezone
 from django.utils.formats import date_format
 from django.utils.safestring import mark_safe
@@ -137,7 +138,17 @@ def latest_submissions(context):
 
 @register.filter
 def percent(decimal):
-    return int(decimal * 100)
+    """Convert a fraction to the nearest whole percentage."""
+    return round(decimal * 100)
+
+
+@register.filter
+def bonus_percent(value, arg="1"):
+    """Format a bonus percentage without rounding tiny positive values to zero."""
+    formatted = floatformat(value, arg)
+    if value is not None and value > 0 and formatted in ("0", "0.0", "0,0"):
+        return f"<{floatformat(0.1, 1)}"
+    return formatted
 
 
 @register.filter

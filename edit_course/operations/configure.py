@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import partial
 import json
+import math
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Type
 
 from aplus_auth.payload import Permission, Permissions
@@ -78,9 +79,12 @@ def parse_int(value, errors):
 
 def parse_float(value, errors):
     try:
-        return float(value)
-    except ValueError:
-        errors.append(format_lazy(_('ERROR_PARSING_FLOAT -- {value}'), value=value))
+        parsed = float(value)
+        if math.isfinite(parsed):
+            return parsed
+    except (TypeError, ValueError, OverflowError):
+        pass
+    errors.append(format_lazy(_('ERROR_PARSING_FLOAT -- {value}'), value=value))
     return None
 
 
@@ -900,6 +904,24 @@ def configure(instance: CourseInstance, new_config: dict) -> Tuple[bool, List[st
 
             if "read-open" in m:
                 module.reading_opening_time = parse_date(m["read-open"], errors, allow_null=True)
+
+            if "early_close" in m:
+                dt = parse_date(m["early_close"], errors)
+                if dt:
+                    module.early_submission_deadline = dt
+            if "early_bonus" in m:
+                f = parse_float(m["early_bonus"], errors)
+                if f is None:
+                    transaction.set_rollback(True)
+                    return False, errors
+                module.early_submission_bonus = f
+            if any(key in m for key in ("early_bonus_in_use", "early_close", "early_bonus")):
+                # RST exports the amount and cutoff even if its enable flag was removed.
+                module.early_submission_bonus_in_use = parse_bool(m.get("early_bonus_in_use", False))
+            if "bonus_decay_steps" in m:
+                i = parse_int(m["bonus_decay_steps"], errors)
+                if i is not None:
+                    module.bonus_decay_steps = i
 
             if "late_close" in m:
                 dt = parse_date(m["late_close"], errors)

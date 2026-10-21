@@ -7,7 +7,7 @@ from typing import Any, Iterable, List, Optional, Union, Tuple
 from django.test import TestCase
 from django.utils import timezone
 
-from .configure import configure, parse_bool
+from .configure import configure, parse_bool, parse_date
 from course.models import Course, CourseInstance, CourseModule, LearningObjectCategory
 from exercise.models import LearningObject, CourseChapter, BaseExercise, LTIExercise
 from external_services.models import LTIService
@@ -118,6 +118,12 @@ class ConfigureTest(TestCase):
             "key": "url",
             "title": "name",
             "children": None,
+            "open": ("opening_time", lambda value: parse_date(value, [])),
+            "close": ("closing_time", lambda value: parse_date(value, [])),
+            "early_close": ("early_submission_deadline", lambda value: parse_date(value, [])),
+            "early_bonus": "early_submission_bonus",
+            "early_bonus_in_use": "early_submission_bonus_in_use",
+            "bonus_decay_steps": "bonus_decay_steps",
         }
         self.lobject_field_map = {
             "key": "url",
@@ -274,6 +280,65 @@ class ConfigureTest(TestCase):
         self.set_category(self.config, "cat1", category_configs["cat2"])
 
         self.configure_and_test()
+
+    def test_early_submission_bonus(self):
+        self.config = deepcopy(self.config)
+        self.configure_and_test()
+        module = self.instance.course_modules.get(url=self.config["modules"][0]["key"])
+        self.assertEqual(module.bonus_decay_steps, 1)
+
+        module_config = self.config["modules"][0]
+        early_deadline = self.today + timedelta(hours=12)
+        early_deadline_text = early_deadline.strftime("%Y-%m-%d %H:%M:%S")
+        module_config.update({
+            "open": self.today.strftime("%Y-%m-%d %H:%M:%S"),
+            "close": self.tomorrow.strftime("%Y-%m-%d %H:%M:%S"),
+            "early_close": early_deadline_text,
+            "early_bonus": 0.1,
+            "early_bonus_in_use": True,
+            "bonus_decay_steps": 48,
+        })
+
+        self.configure_and_test()
+
+        module = self.instance.course_modules.get(url=module_config["key"])
+        self.assertEqual(module.early_submission_deadline, parse_date(early_deadline_text, []))
+        self.assertEqual(module.early_submission_bonus, 0.1)
+        self.assertTrue(module.early_submission_bonus_in_use)
+        self.assertEqual(module.bonus_decay_steps, 48)
+
+        module_config.pop("early_bonus_in_use")
+        self.configure_and_test()
+        module.refresh_from_db()
+        self.assertFalse(module.early_submission_bonus_in_use)
+        self.assertEqual(module.early_submission_bonus, 0.1)
+        self.assertEqual(module.early_submission_deadline, parse_date(early_deadline_text, []))
+
+        # A configuration that leaves bonus settings alone preserves manual settings.
+        module2_config = self.config["modules"][1]
+        module2 = self.instance.course_modules.get(url=module2_config["key"])
+        module2.opening_time = self.today
+        module2.closing_time = self.tomorrow
+        module2.early_submission_bonus_in_use = True
+        module2.early_submission_deadline = early_deadline
+        module2.save()
+        module2_config["title"] = "New module title"
+        self.configure_and_test()
+        module2.refresh_from_db()
+        self.assertTrue(module2.early_submission_bonus_in_use)
+
+    def test_import_rejects_nonfinite_early_bonus(self):
+        self.configure_and_test()
+        invalid_config = deepcopy(self.config)
+        module_config = invalid_config["modules"][0]
+        for value in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(value=value):
+                module_config["early_bonus"] = value
+                success, errors = configure(self.instance, invalid_config)
+                self.assertFalse(success)
+                self.assertTrue(any(value in str(error) for error in errors))
+        module = self.instance.course_modules.get(url=module_config["key"])
+        self.assertEqual(module.early_submission_bonus, 0)
 
     def configure_and_test(self):
         success, errors = configure(self.instance, self.config)

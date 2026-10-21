@@ -67,7 +67,13 @@ class SubmissionReviewForm(forms.Form):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.exercise = kwargs.pop('exercise')
         help_texts_to_tooltips = kwargs.pop('help_texts_to_tooltips', False)
+        has_early_submission_bonus = kwargs.pop('has_early_submission_bonus', False)
         super().__init__(*args, **kwargs)
+
+        if has_early_submission_bonus:
+            self.fields['points'].help_text = _(
+                'SUBMISSION_REVIEW_POINTS_OVERRIDE_EARLY_BONUS_HELPTEXT'
+            )
 
         # Provide the maximum points and the translated error message for
         # client-side validation in the assessment bar (see assessment.js).
@@ -78,6 +84,12 @@ class SubmissionReviewForm(forms.Form):
             'data-max-points': self.exercise.max_points,
             'data-max-points-error': self.max_points_error_message(),
         })
+        initial_points = self.initial.get('points')
+        if initial_points is not None and initial_points > self.exercise.max_points:
+            self.fields['points'].widget.attrs.update({
+                'max': initial_points,
+                'data-extra-credit-points': initial_points,
+            })
 
         if help_texts_to_tooltips:
             # Turn the help texts into tooltips instead of static text blocks
@@ -102,7 +114,7 @@ class SubmissionReviewForm(forms.Form):
         super().clean()
         points = self.cleaned_data.get("points")
         max_points = self.exercise.max_points
-        if points is not None and points > max_points:
+        if points is not None and points > max_points and points != self.initial.get('points'):
             raise forms.ValidationError(self.max_points_error_message())
         return self.cleaned_data
 

@@ -1,7 +1,9 @@
 from datetime import timedelta
+from fractions import Fraction
 
 from django.contrib.auth.models import User
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.urls import reverse
 from django.test import TestCase, override_settings
 from django.test.client import Client
@@ -271,6 +273,133 @@ class CourseTest(CourseTestCase):
     def test_course_module_late_submission_point_worth(self):
         self.assertEqual(0, self.course_module.get_late_submission_point_worth())
         self.assertEqual(80, self.course_module_with_late_submissions_allowed.get_late_submission_point_worth())
+
+    def test_course_module_early_submission_bonus_tier(self):
+        module = self.course_module
+        module.early_submission_bonus_in_use = True
+        module.early_submission_bonus = 0.2
+        module.early_submission_deadline = self.today
+        module.closing_time = self.today + timedelta(days=2)
+
+        # Linear decay (bonus_decay_steps = 0): half the bonus halfway
+        # to the module deadline.
+        module.bonus_decay_steps = 0
+        fraction, _ = module.get_early_submission_bonus_tier(
+            self.today + timedelta(days=1))
+        self.assertAlmostEqual(fraction, 0.5)
+        fraction, _ = module.get_early_submission_bonus_tier(
+            self.today + timedelta(hours=6))
+        self.assertAlmostEqual(fraction, 0.875)
+        fraction, _ = module.get_early_submission_bonus_tier(self.today)
+        self.assertEqual(fraction, 1.0)
+        fraction, _ = module.get_early_submission_bonus_tier(
+            self.today + timedelta(days=2))
+        self.assertEqual(fraction, 0.0)
+
+        # Decay in 1 step: the bonus drops to zero immediately at the
+        # early deadline.
+        module.bonus_decay_steps = 1
+        fraction, _ = module.get_early_submission_bonus_tier(
+            self.today + timedelta(hours=1))
+        self.assertAlmostEqual(fraction, 0.0)
+
+        # Decay in 2 steps: the first deduction happens immediately at the
+        # early deadline, so the bonus is half during the first day and
+        # zero during the second day.
+        module.bonus_decay_steps = 2
+        fraction, _ = module.get_early_submission_bonus_tier(
+            self.today + timedelta(hours=12))
+        self.assertAlmostEqual(fraction, 0.5)
+        fraction, _ = module.get_early_submission_bonus_tier(
+            self.today + timedelta(days=1, hours=12))
+        self.assertAlmostEqual(fraction, 0.0)
+
+        # Decay in 4 steps: quarters, dropping at each quarter boundary.
+        # The first deduction is immediate at the early deadline.
+        module.bonus_decay_steps = 4
+        fraction, _ = module.get_early_submission_bonus_tier(self.today)
+        self.assertAlmostEqual(fraction, 0.75)
+        fraction, _ = module.get_early_submission_bonus_tier(
+            self.today + timedelta(hours=12))
+        self.assertAlmostEqual(fraction, 0.5)
+        fraction, _ = module.get_early_submission_bonus_tier(
+            self.today + timedelta(days=1))
+        self.assertAlmostEqual(fraction, 0.25)
+        fraction, _ = module.get_early_submission_bonus_tier(
+            self.today + timedelta(days=2))
+        self.assertAlmostEqual(fraction, 0.0)
+
+    def test_course_module_early_submission_bonus_with_submicrosecond_steps(self):
+        module = self.course_module
+        module.early_submission_bonus_in_use = True
+        module.early_submission_deadline = self.today
+        module.closing_time = self.today + timedelta(minutes=10)
+        module.bonus_decay_steps = 2_000_000_000
+
+        fraction, tier_end = module.get_early_submission_bonus_tier(self.today)
+
+        self.assertEqual(fraction * 2_000_000_000, 1_999_999_999)
+        self.assertEqual(tier_end, self.today + timedelta(microseconds=1))
+
+    def test_stepped_early_bonus_uses_the_first_reachable_time_at_each_boundary(self):
+        module = self.course_module
+        cutoff = self.today
+        microsecond = timedelta(microseconds=1)
+        module.early_submission_bonus_in_use = True
+        module.early_submission_deadline = cutoff
+        module.closing_time = cutoff + 10 * microsecond
+        module.bonus_decay_steps = 3
+
+        # A ten-microsecond window cannot be divided into three equal steps at
+        # datetime precision. The first two changes are at 4 and 7 microseconds.
+        for offset, fraction, tier_end in (
+            (-1, Fraction(1), 0),
+            (0, Fraction(2, 3), 4),
+            (3, Fraction(2, 3), 4),
+            (4, Fraction(1, 3), 7),
+            (6, Fraction(1, 3), 7),
+            (7, Fraction(0), 10),
+        ):
+            with self.subTest(offset=offset):
+                self.assertEqual(
+                    module.get_early_submission_bonus_tier(cutoff + offset * microsecond),
+                    (fraction, cutoff + tier_end * microsecond),
+                )
+
+    def test_course_module_bonus_decay_steps_must_be_nonnegative(self):
+        module = self.course_module
+        module.bonus_decay_steps = -1
+        with self.assertRaises(ValidationError) as error:
+            module.full_clean()
+        self.assertIn('bonus_decay_steps', error.exception.message_dict)
+
+        module.bonus_decay_steps = 0
+        module.full_clean()
+
+    def test_course_module_early_submission_deadline(self):
+        module = self.course_module
+        module.early_submission_bonus_in_use = True
+        module.early_submission_deadline = self.today
+        with self.assertRaises(ValidationError):
+            module.full_clean()
+
+        module.early_submission_deadline = self.tomorrow
+        with self.assertRaises(ValidationError):
+            module.full_clean()
+
+        module.early_submission_deadline = self.today + (self.tomorrow - self.today) / 2
+        module.full_clean()
+
+        module.early_submission_bonus_in_use = False
+        module.early_submission_deadline = self.today
+        module.full_clean()
+
+    def test_course_module_early_submission_bonus_percentage_format(self):
+        module = self.course_module
+        for rate, expected in ((0.0, '0'), (0.1, '10'), (0.2, '20'), (0.025, '2.5'), (1.0, '100')):
+            with self.subTest(rate=rate):
+                module.early_submission_bonus = rate
+                self.assertEqual(str(module.early_submission_bonus_percentage), expected)
 
     def test_course_module_open(self):
         self.assertFalse(self.course_module.is_open(self.yesterday))

@@ -1,9 +1,284 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from json import dumps
+from zoneinfo import ZoneInfo
 from django.test import override_settings
+from django.utils import timezone
+from django.utils.translation import override as translation_override
 from course.models import CourseInstance
-from exercise.models import BaseExercise
+from exercise.models import BaseExercise, RevealRule, Submission
+from edit_course.course_forms import CourseModuleForm
 from lib.testdata import CourseTestCase
+
+
+class CourseModuleEditTest(CourseTestCase):
+
+    def test_early_bonus_decay_steps_field(self):
+        self.assertEqual(self.module.bonus_decay_steps, 1)
+        with translation_override('en'):
+            default_form = CourseModuleForm(instance=self.module)
+        self.assertEqual(default_form['bonus_decay_steps'].initial, 1)
+
+        self.module.bonus_decay_steps = 8
+        with translation_override('en'):
+            form = CourseModuleForm(instance=self.module)
+        self.assertEqual(form['bonus_decay_steps'].initial, 8)
+        self.assertNotIn('required', form.fields['bonus_decay_steps'].widget.attrs)
+        self.assertNotIn('title', form.fields['bonus_decay_steps'].widget.attrs)
+
+    def test_decay_steps_placeholder_is_translated(self):
+        self.client.login(username='testTeacher', password='testPassword')
+        url = self.instance.get_url('model-edit', model='module', id=self.module.id)
+
+        for language, placeholder in (('en', 'Steps'), ('fi', 'Portaat')):
+            with self.subTest(language=language), translation_override(language):
+                response = self.client.get(url, {'hl': language})
+                self.assertContains(response, f'placeholder="{placeholder}"')
+
+    def test_submission_bonus_and_penalty_steps(self):
+        form = CourseModuleForm(instance=self.module)
+
+        self.assertEqual(form.fields['early_submission_bonus'].widget.attrs['step'], 'any')
+        self.assertEqual(form.fields['late_submission_penalty'].widget.attrs['step'], 'any')
+
+    def test_inactive_schedule_fields_are_optional_and_keep_existing_values(self):
+        self.module.early_submission_bonus_in_use = False
+        self.module.late_submissions_allowed = False
+        preserved_values = {
+            'early_submission_deadline': self.module.early_submission_deadline,
+            'early_submission_bonus': self.module.early_submission_bonus,
+            'late_submission_deadline': self.module.late_submission_deadline,
+            'late_submission_penalty': self.module.late_submission_penalty,
+        }
+
+        form = CourseModuleForm(
+            data={
+                'early_submission_bonus_in_use': '',
+                'late_submissions_allowed': '',
+            },
+            instance=self.module,
+        )
+        for field_name in preserved_values:
+            self.assertFalse(form.fields[field_name].required)
+
+        form.full_clean()
+        for field_name, expected_value in preserved_values.items():
+            with self.subTest(field=field_name):
+                self.assertNotIn(field_name, form.errors)
+                self.assertEqual(form.cleaned_data[field_name], expected_value)
+
+        active_form = CourseModuleForm(
+            data={
+                'early_submission_bonus_in_use': 'on',
+                'late_submissions_allowed': 'on',
+            },
+            instance=self.module,
+        )
+        for field_name in preserved_values:
+            self.assertTrue(active_form.fields[field_name].required)
+        self.assertTrue(active_form.fields['bonus_decay_steps'].required)
+
+    def test_inactive_schedule_fields_remain_populated_on_invalid_rerender(self):
+        self.client.login(username='testTeacher', password='testPassword')
+        # Note: 2026-03-29 is Europe/Helsinki spring-forward day (UTC+2 -> UTC+3).
+        closing = datetime(2026, 3, 20, 21, 59, 59, tzinfo=ZoneInfo('UTC'))
+        self.module.opening_time = closing - timedelta(days=5)
+        self.module.early_submission_bonus_in_use = False
+        self.module.early_submission_bonus = 0.25
+        self.module.early_submission_deadline = closing - timedelta(days=1)
+        self.module.bonus_decay_steps = 6
+        self.module.closing_time = closing
+        self.module.late_submissions_allowed = False
+        self.module.late_submission_deadline = closing + timedelta(days=1)
+        self.module.late_submission_penalty = 0.4
+        self.module.save()
+
+        url = self.instance.get_url('model-edit', model='module', id=self.module.id)
+        with timezone.override(ZoneInfo('Europe/Helsinki')):
+            # Omit disabled bonus/late inputs and trigger a validation error via empty name.
+            response = self.client.post(url, {
+                'status': self.module.status,
+                'order': self.module.order,
+                'url': self.module.url,
+                'name': '',
+                'points_to_pass': 0,
+                'opening_time': '2026-03-15T23:59:59',
+                'closing_time': '2026-03-20T23:59:59',
+                'model_solution-trigger': 'manual',
+            })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'value="2026-03-19T23:59:59"')
+        self.assertContains(response, 'value="0.25"')
+        self.assertContains(response, 'value="6"')
+        self.assertContains(response, 'value="2026-03-21T23:59:59"')
+        self.assertContains(response, 'value="0.4"')
+
+    def test_saving_other_changes_preserves_inactive_cutoffs_in_a_dst_overlap(self):
+        self.client.force_login(self.teacher)
+        zone = ZoneInfo('Europe/Helsinki')
+        first_cutoff = datetime(2026, 10, 25, 0, 30, 0, 123456, tzinfo=ZoneInfo('UTC'))
+        second_cutoff = first_cutoff + timedelta(hours=1)
+        self.module.early_submission_bonus_in_use = False
+        self.module.early_submission_deadline = first_cutoff
+        self.module.late_submissions_allowed = False
+        self.module.late_submission_deadline = second_cutoff
+        self.module.save()
+
+        url = self.instance.get_url('model-edit', model='module', id=self.module.id)
+        with timezone.override(zone):
+            response = self.client.post(url, {
+                'status': self.module.status,
+                'order': self.module.order,
+                'url': self.module.url,
+                'name': 'New name',
+                'points_to_pass': self.module.points_to_pass,
+                'opening_time': '2026-10-24T08:00:00',
+                'closing_time': '2026-10-26T16:00:00',
+                'model_solution-trigger': RevealRule.TRIGGER.MANUAL.value,
+            })
+        self.assertEqual(response.status_code, 302, response.context['form'].errors if response.context else None)
+        self.module.refresh_from_db()
+        self.assertEqual(self.module.name, 'New name')
+        self.assertEqual(self.module.early_submission_deadline, first_cutoff)
+        self.assertEqual(self.module.late_submission_deadline, second_cutoff)
+
+    def test_active_bonus_decay_steps_invalid_input_is_not_overwritten(self):
+        self.module.early_submission_bonus_in_use = True
+        self.module.bonus_decay_steps = 4
+        self.module.save()
+
+        for raw_steps in ('', 'abc', '-1'):
+            with self.subTest(raw_steps=raw_steps):
+                form = CourseModuleForm(
+                    data={
+                        'early_submission_bonus_in_use': 'on',
+                        'early_submission_bonus': '0.2',
+                        'early_submission_deadline': '2026-03-27T23:59:59',
+                        'bonus_decay_steps': raw_steps,
+                    },
+                    instance=self.module,
+                )
+                form.full_clean()
+                self.assertIn('bonus_decay_steps', form.errors)
+                self.assertNotIn('bonus_decay_steps', form.cleaned_data)
+
+    def test_non_schedule_edit_model_keeps_horizontal_layout(self):
+        self.client.login(username='testTeacher', password='testPassword')
+        url = self.instance.get_url('model-edit', model='category', id=self.category.id)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'col-sm-2 col-form-label')
+
+    def test_other_module_schedule_datetimes_use_current_timezone(self):
+        source = self.module2
+        source_time = datetime(2026, 1, 15, 21, 0, tzinfo=ZoneInfo('UTC'))
+        datetime_fields = (
+            'reading_opening_time',
+            'opening_time',
+            'early_submission_deadline',
+            'closing_time',
+            'late_submission_deadline',
+        )
+        for field_name in datetime_fields:
+            setattr(source, field_name, source_time)
+        source.save()
+
+        with timezone.override(ZoneInfo('Europe/Helsinki')):
+            form = CourseModuleForm(instance=self.module)
+
+        schedule = next(
+            schedule for schedule in form.other_module_schedules
+            if schedule['id'] == source.id
+        )
+        for field_name in datetime_fields:
+            with self.subTest(field=field_name):
+                self.assertEqual(
+                    schedule[field_name].strftime('%Y-%m-%dT%H:%M'),
+                    '2026-01-15T23:00',
+                )
+                self.assertEqual(schedule[field_name].utcoffset(), timedelta(hours=2))
+
+    def test_schedule_widgets_preserve_seconds(self):
+        self.client.login(username='testTeacher', password='testPassword')
+        closing = datetime(2026, 3, 28, 21, 59, 59, tzinfo=ZoneInfo('UTC'))
+        self.module.opening_time = closing - timedelta(days=5)
+        self.module.early_submission_bonus_in_use = True
+        self.module.early_submission_bonus = 0.2
+        self.module.early_submission_deadline = closing - timedelta(days=1)
+        self.module.closing_time = closing
+        self.module.late_submissions_allowed = True
+        self.module.late_submission_deadline = closing + timedelta(days=1)
+        self.module.save()
+
+        url = self.instance.get_url('model-edit', model='module', id=self.module.id)
+        with timezone.override(ZoneInfo('Europe/Helsinki')):
+            response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'value="2026-03-28T23:59:59"')
+        self.assertContains(response, 'value="2026-03-27T23:59:59"')
+
+    def test_edit_page_includes_early_submission_deadline(self):
+        self.client.login(username='testTeacher', password='testPassword')
+        url = self.instance.get_url(
+            'model-edit',
+            model='module',
+            id=self.module.id,
+        )
+
+        with timezone.override(ZoneInfo('America/St_Johns')):
+            response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-time-zone="America/St_Johns"')
+        self.assertContains(response, '"decayTiers":')
+        head, _, body = response.content.partition(b'</head>')
+        self.assertNotIn(b'</div>', head)
+        for control in (b'id="module-schedule-charts"', b'id="module-schedule-copy"'):
+            self.assertNotIn(control, head)
+            self.assertIn(control, body)
+        for field_name in (
+            'early_submission_deadline',
+            'early_submission_bonus_in_use',
+            'early_submission_bonus',
+            'bonus_decay_steps',
+        ):
+            self.assertContains(response, f'name="{field_name}"')
+        self.assertEqual(
+            response.context['form'].fields['early_submission_bonus_in_use'].widget.input_type,
+            'checkbox',
+        )
+        schedule_fields = response.context['form'].get_fieldsets()[-1]['fields']
+        flattened = []
+        for field in schedule_fields:
+            if hasattr(field, 'name'):
+                flattened.append(field.name)
+            elif isinstance(field, dict):
+                # A bordered group: iterate its fields, flattening nested
+                # field lists as well.
+                for subfield in field['fields']:
+                    if hasattr(subfield, 'name'):
+                        flattened.append(subfield.name)
+                    else:
+                        flattened.extend(f.name for f in subfield)
+            else:
+                flattened.extend(f.name for f in field)
+        self.assertEqual(
+            flattened,
+            [
+                'reading_opening_in_use',
+                'reading_opening_time',
+                'opening_time',
+                'early_submission_bonus_in_use',
+                'early_submission_bonus',
+                'early_submission_deadline',
+                'bonus_decay_steps',
+                'closing_time',
+                'late_submissions_allowed',
+                'late_submission_penalty',
+                'late_submission_deadline',
+            ],
+        )
 
 
 class CourseCloneTest(CourseTestCase):
@@ -162,3 +437,47 @@ class BatchAssessTest(CourseTestCase):
         sub = subs.first()
         self.assertEqual(sub.feedback, 'Generic exercise feedback')
         self.assertEqual(sub.grade, 99)
+
+    def test_batch_assessment_uses_each_submission_time_for_the_bonus(self):
+        cutoff = self.now + timedelta(hours=4)
+        self.module.early_submission_bonus_in_use = True
+        self.module.early_submission_bonus = 0.4
+        self.module.early_submission_deadline = cutoff
+        self.module.closing_time = cutoff + timedelta(hours=8)
+        self.module.bonus_decay_steps = 4
+        self.module.late_submissions_allowed = True
+        self.module.late_submission_deadline = cutoff + timedelta(hours=12)
+        self.module.late_submission_penalty = 0.25
+        self.module.save()
+
+        self.client.force_login(self.teacher)
+        grades_by_time = {
+            self.now: 112,
+            cutoff + timedelta(hours=2): 96,
+            cutoff + timedelta(hours=9): 80,
+        }
+        payload = dumps({'objects': [
+            {
+                'students_by_user_id': [self.student.pk],
+                'exercise_id': self.exercise.pk,
+                'submission_time': submitted_at.isoformat(),
+                'points': 80,
+                'feedback': 'Batch feedback',
+            }
+            for submitted_at in grades_by_time
+        ]})
+        response = self.client.post(
+            self.instance.get_url('batch-assess'), {'submissions_json': payload}, HTTP_ACCEPT='application/json',
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json(), {'success': True})
+        submissions = self.exercise.get_submissions_for_student(self.student.userprofile)
+        self.assertEqual(submissions.count(), len(grades_by_time))
+        for submission in submissions:
+            with self.subTest(submitted_at=submission.submission_time):
+                self.assertEqual(submission.grade, grades_by_time[submission.submission_time])
+                self.assertEqual(submission.completion_points, 80)
+                self.assertEqual(submission.status, Submission.STATUS.READY)
+                # Staff-created submissions do not incur a late penalty.
+                self.assertIsNone(submission.late_penalty_applied)
