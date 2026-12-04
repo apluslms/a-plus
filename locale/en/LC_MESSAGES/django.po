@@ -691,11 +691,15 @@ msgstr "The archival time must be later than the lifesupport time."
 
 #: course/models.py
 msgid "COURSE_INSTANCE_ERROR_LANGUAGE(S)_MISSING_FROM_SETTINGS"
-msgstr "Language code(s) missing from settings: "
+msgstr "Unsupported course language codes: "
 
 #: course/models.py
 msgid "COURSE_INSTANCE_ERROR_LANGUAGE_MISSING_FROM_SETTINGS"
-msgstr "Language code missing from settings."
+msgstr "Unsupported course language code."
+
+#: news/forms.py
+msgid "ALL_LANGUAGES"
+msgstr "All languages"
 
 #: course/models.py
 msgid "LABEL_HOOK_URL"
@@ -982,6 +986,33 @@ msgstr "Change language"
 #: news/templates/news/list.html userprofile/templates/userprofile/profile.html
 msgid "LANGUAGE"
 msgstr "Language"
+
+msgid "INTERFACE_LANGUAGE"
+msgstr "User interface"
+
+msgid "COURSE_CONTENT_LANGUAGE"
+msgstr "Course content"
+
+msgid "SELECT_COURSE_TO_CHANGE_LANGUAGE"
+msgstr "Select a course to change its content language."
+
+msgid "COURSE_LANGUAGE_FOLLOWS_INTERFACE"
+msgstr "This course follows the user interface language."
+
+msgid "FOLLOW_INTERFACE_LANGUAGE"
+msgstr "Follow user interface language"
+
+msgid "COURSE_LANGUAGE_ONLY -- %(language)s"
+msgstr "Only available in %(language)s"
+
+msgid "COURSE_LANGUAGE_PREVIEW -- %(language)s"
+msgstr "Previewing course content in %(language)s. Your saved choice has not changed."
+
+msgid "END_LANGUAGE_PREVIEW"
+msgstr "End preview"
+
+msgid "LANGUAGE_SWITCH_UNSAVED_CHANGES"
+msgstr "Changing language reloads this page. Unsaved answers may be lost. Continue?"
 
 #: course/templates/course/_course_menu.html
 #: course/templates/course/_siblings.html exercise/templates/exercise/toc.html

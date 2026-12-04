@@ -69,7 +69,7 @@ class UserProfile(models.Model):
     )
     language = models.CharField(
         verbose_name=_('LABEL_LANGUAGE'),
-        max_length=5,
+        max_length=30,
         blank=True,
         default='',
     )

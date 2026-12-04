@@ -14,7 +14,8 @@ from django.urls.base import reverse
 from django.utils import timezone
 from django.utils.functional import cached_property
 from django.utils.text import format_lazy
-from django.utils.translation import gettext_lazy as _, ngettext, get_language
+from django.utils.translation import gettext_lazy as _, ngettext
+from lib.language import get_content_language
 
 from authorization.permissions import ACCESS
 from course.viewbase import CourseInstanceBaseView, CourseInstanceMixin
@@ -269,7 +270,9 @@ class InspectSubmissionView(SubmissionBaseView, BaseFormView):
             logger.warning("Missing description for grading mode.")
         self.grading_mode_text = format_lazy(_('GRADING_MODE_TITLE -- {}'), mode)
 
-        self.has_model_answers = len(self.exercise.get_models_by_language(self.submission.lang or get_language())) > 0
+        self.has_model_answers = len(
+            self.exercise.get_models_by_language(self.submission.lang or get_content_language())
+        ) > 0
         self.compared_submission = self.get_compared_submission()
 
         self.note(

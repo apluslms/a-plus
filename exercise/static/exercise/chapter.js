@@ -98,9 +98,10 @@
 
       // Get the lastVisited object or an empty object
       const lastVisited = JSON.parse(localStorage.getItem("lastVisitedReminder")) || {};
+      const titles = JSON.parse($("#left-off-reminder-titles").text() || "{}");
 
       // Update lastVisited so that the last visited exercise is this exercise
-      lastVisited[instanceUrl] = { url: window.location.href, title };
+      lastVisited[instanceUrl] = { url: window.location.href, title, titles };
 
       localStorage.setItem("lastVisitedReminder", JSON.stringify(lastVisited));
     },

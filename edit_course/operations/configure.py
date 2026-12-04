@@ -700,7 +700,7 @@ def configure(instance: CourseInstance, new_config: dict) -> Tuple[bool, List[st
                 if langs:
                     instance.language = "|{}|".format("|".join(langs))
             elif instance.is_valid_language(langs):
-                instance.language = str(langs)[:5]
+                instance.language = langs
         if "contact" in config:
             instance.technical_error_emails = str(config["contact"])
         if "head_urls" in config:
@@ -878,7 +878,7 @@ def configure(instance: CourseInstance, new_config: dict) -> Tuple[bool, List[st
                 if i is not None:
                     module.points_to_pass = i
             if "introduction" in m:
-                module.introduction = str(m["introduction"])
+                module.introduction = format_localization(m["introduction"])
 
             if "open" in m:
                 dt = parse_date(m["open"], errors)
