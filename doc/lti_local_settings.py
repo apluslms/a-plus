@@ -8,6 +8,8 @@ BASE_URL = 'http://plus:8000'
 SERVICE_BASE_URL = 'http://plus:8000'
 
 from os import environ
+from urllib.parse import urlsplit
+
 if environ.get('USE_GITMANAGER') == 'true':
     GITMANAGER_URL = 'http://gitmanager:8070'
 else:
@@ -120,7 +122,11 @@ LOGGING['loggers'].update({
 # kate: space-indent on; indent-width 4;
 # vim: set expandtab ts=4 sw=4:
 
-SESSION_COOKIE_SAMESITE = "None"
+if urlsplit(BASE_URL).scheme == 'https':
+    SESSION_COOKIE_SAMESITE = "None"
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SAMESITE = "None"
+    CSRF_COOKIE_SECURE = True
 
 from pylti1p3.tool_config import ToolConfDict
 LTI_SETTINGS = {

@@ -9,7 +9,7 @@ from django.shortcuts import get_object_or_404, redirect
 from django.template.loader import render_to_string
 from django.utils.decorators import method_decorator
 from django.utils.http import url_has_allowed_host_and_scheme
-from django.utils.translation import gettext_lazy as _, get_language
+from django.utils.translation import gettext_lazy as _
 from django.utils.text import format_lazy
 from django.views.decorators.clickjacking import xframe_options_exempt
 from django.views.decorators.csrf import csrf_exempt
@@ -22,6 +22,7 @@ from course.models import CourseModule, StudentModuleGoal, SubmissionTag
 from course.viewbase import CourseInstanceBaseView, CourseModuleBaseView, EnrollableViewMixin
 from exercise.forms import StudentModuleGoalForm
 from lib.helpers import query_dict_to_list_of_tuples, safe_file_name, is_ajax
+from lib.language import course_language_variant, get_content_language, supported_language
 from lib.remote_page import RemotePageNotFound, request_for_response
 from lib.viewbase import BaseFormView, BaseRedirectMixin, BaseView
 from userprofile.models import UserProfile
@@ -220,6 +221,7 @@ class ExerciseView(BaseRedirectMixin, ExerciseBaseView, EnrollableViewMixin):
                 page = self.exercise.grade(new_submission,
                     request,
                     url_name=self.post_url_name)
+                page.content_language = new_submission.lang
                 for error in page.errors:
                     messages.error(request, error)
 
@@ -232,7 +234,7 @@ class ExerciseView(BaseRedirectMixin, ExerciseBaseView, EnrollableViewMixin):
                     and new_submission.status == Submission.STATUS.READY
                     and not self.is_course_staff
                 ):
-                    self.instance.enroll_student(self.request.user)
+                    self.enroll_student()
                     message = render_to_string(
                         'exercise/_enrollment_success.html',
                         {'instance': self.instance}
@@ -295,7 +297,7 @@ class ExerciseView(BaseRedirectMixin, ExerciseBaseView, EnrollableViewMixin):
         return submission_status, submission_allowed, issues, students
 
     def _get_current_exercise_version(self, request: HttpRequest, students: List[UserProfile]) -> Optional[str]:
-        language = get_language()
+        language = get_content_language()
         version = ExerciseCache.cached_exercise_version(
             self.exercise,
             language,
@@ -322,11 +324,17 @@ class ExerciseView(BaseRedirectMixin, ExerciseBaseView, EnrollableViewMixin):
             students: List[UserProfile],
             submission: Submission,
             ) -> bool:
+        languages = self.instance.languages
         submission_language = submission.lang
-        if (
-            submission_language is not None
-            and submission_language.lower() != get_language().lower()
-        ):
+        if submission_language:
+            submission_language = (
+                course_language_variant(languages, submission_language) if languages else supported_language(
+                    submission_language
+                )
+            )
+            if submission_language != get_content_language():
+                return False
+        elif len(languages) > 1:
             return False
 
         try:
@@ -411,8 +419,8 @@ class ExerciseView(BaseRedirectMixin, ExerciseBaseView, EnrollableViewMixin):
 
             ex_name = t_exercise.name
             for candidate in t_exercise.name.split('|'):
-                if request.LANGUAGE_CODE in candidate:
-                    ex_name = candidate[len('{}:'.format(request.LANGUAGE_CODE)):]
+                if get_content_language() in candidate:
+                    ex_name = candidate[len('{}:'.format(get_content_language())):]
 
             data = {"exercise": t_exercise,
                     "url": reverse("exercise", kwargs={
@@ -610,7 +618,7 @@ class SubmittedFileView(SubmissionMixin, BaseView):
                 file_index = i
                 break
         try:
-            language = self.submission.lang or get_language()
+            language = self.submission.lang or get_content_language()
             url, _ = self.exercise.get_models_by_language(language)[file_index]
             response = request_for_response(url, instance_id=self.exercise.course_instance.id)
             response.encoding = "UTF-8"

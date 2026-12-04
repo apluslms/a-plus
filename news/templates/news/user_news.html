@@ -2,7 +2,7 @@
 {% load news %}
 {% load course %}
 
-{% if news %}
+{% if language_news %}
 	<div class="card news-panel">
 		<div class="card-header text-bg-primary">
 			<h5 class="card-title">{% translate "COURSE_NEWS" %}</h5>
@@ -14,7 +14,7 @@
 							<span class="visually-hidden">{% translate "NEWS_ITEM_PINNED_SR_TEXT" %}</span>
 						{% endif %}
 						<div class="list-group-item-heading">
-							<h4 class="list-group-item-title">
+							<h4 class="list-group-item-title" {% if item.language != '-' %}lang="{{ item.language }}"{% endif %}>
 								{{ item.title|safe }}
 							</h4>
 							<div class="list-group-item-details">
@@ -31,7 +31,7 @@
 								{% endif %}
 							</div>
 						</div>
-						<p class="list-group-item-text">
+						<p class="list-group-item-text" {% if item.language != '-' %}lang="{{ item.language }}"{% endif %}>
 							{{ item.body|safe }}
 						</p>
 					</div>

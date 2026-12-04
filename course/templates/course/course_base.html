@@ -98,47 +98,6 @@
 				{% endif %}
 			</div>
 		{% endif %}
-		{% if query_language %}
-			{% language user_language %}
-			<div lang={{user_language}}>
-				<div class="alert alert-default">
-					<img class="language-icon" src="/static/images/uls.svg" alt="">
-					{% blocktranslate trimmed with display_lang=query_language|language_name_translated pref_lang=user_language|language_name_translated %}
-						LANGUAGE_WARNING_BROWSING_IN_DIFFERENT_LANGUAGE_THAN_IN_PREFERENCES -- {{ display_lang }}, {{ pref_lang }}
-					{% endblocktranslate %}
-					{% if user_course_data %}
-						<div class="button-container">
-							<form action="{{ url_without_language }}">
-								<button type="submit" class="aplus-button--secondary aplus-button--md">
-									{% blocktranslate trimmed with lang=user_language|language_name_translated %}
-										LANGUAGE_BROWSE_COURSE_IN -- {{ lang }}
-									{% endblocktranslate %}
-								</button>
-							</form>
-							<form action="{{ instance|url:'set-enrollment-language' }}" method="post">
-								{% csrf_token %}
-								<input name="language" type="hidden" value="{{ query_language }}" />
-								<button type="submit" class="aplus-button--secondary aplus-button--md">
-									{% blocktranslate trimmed with lang=query_language|language_name_translated %}
-										LANGUAGE_SET_COURSE_LANGUAGE -- {{ lang }}
-									{% endblocktranslate %}
-								</button>
-							</form>
-						</div>
-					{% else %}
-						{% translate "LANGUAGE_CAN_BE_CHANGED_FROM_PROFILE" %}
-						<form action="{{ url_without_language }}">
-							<button type="submit" class="aplus-button--secondary aplus-button--md">
-								{% blocktranslate trimmed with lang=user_language|language_name_translated %}
-									LANGUAGE_BROWSE_COURSE_IN -- {{ lang }}
-								{% endblocktranslate %}
-							</button>
-						</form>
-					{% endif %}
-				</div>
-			</div>
-			{% endlanguage %}
-		{% endif %}
 		{% block siblings %}{% endblock %}
 		{% block breadcrumb %}
 		<nav aria-label="{% translate 'BREADCRUMB' %}">
@@ -149,6 +108,12 @@
 			</ol>
 		</nav>
 		{% endblock %}
+		{% if query_language and course_languages|length > 1 %}
+		<div class="alert alert-info py-2" role="status">
+			{% blocktranslate trimmed with language=query_language|language_name_translated %}COURSE_LANGUAGE_PREVIEW -- {{ language }}{% endblocktranslate %}
+			<a class="alert-link ms-1" href="{{ url_without_language }}" data-language-switch>{% translate "END_LANGUAGE_PREVIEW" %}</a>
+		</div>
+		{% endif %}
 		<main class="row mb-2">
 			{% block columns %}
 			<div class="col-xl-9">

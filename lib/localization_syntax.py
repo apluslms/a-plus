@@ -18,15 +18,16 @@ def pick_localized(entry, lang):
     text = entry if isinstance(entry, str) else str(entry)
     variants = text.split('|')
     if len(variants) > 2:
-        prefix = variants[0]
-        suffix = variants[-1]
-        variants = variants[1:-1]
+        prefix, *variants, suffix = variants
+        values = {}
         for variant in variants:
-            if variant.startswith(lang + ":"):
-                return prefix + variant[(len(lang)+1):] + suffix
-        for variant in variants:
-            if ':' in variant:
-                return prefix + variant.split(':', 1)[1] + suffix
+            code, separator, value = variant.partition(':')
+            if separator:
+                values.setdefault(code.lower(), value)
+        if values:
+            code = (lang or '').lower()
+            value = values.get(code, values.get(code.partition('-')[0], next(iter(values.values()))))
+            return prefix + value + suffix
     return text
 
 

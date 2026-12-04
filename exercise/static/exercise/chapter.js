@@ -29,6 +29,8 @@
     this.loader = null;
     this.messages = null;
     this.quizSuccess = null;
+    this.exerciseQueueFinished = false;
+    this.pendingSubmissionLoads = 0;
     this.aeOutputs = {}; // Add active element outputs to chapter so they can be found by id later.
     this.init();
   }
@@ -72,12 +74,12 @@
       // Only register the events related to anchor links when there's a hash
       // (e.g., #chapter-exercise-3)
       const hash = window.location.hash;
-      if (hash) {
+      if (hash && !this.dom_element.dataset.restoreLanguageScroll) {
         const hashScrollListener = () => {
           this.consecutiveScrollEvents++;
           // If there are 3 consecutive scroll events, then the user tried to manually scroll
           // and we should stop focusing on the exercise which was referred to by the hash.
-          if (3 < this.consecutiveScrollEvents) {
+          if (this.dom_element.dataset.restoreLanguageScroll || 3 < this.consecutiveScrollEvents) {
             window.removeEventListener("scroll", hashScrollListener);
           } else {
             // Otherwise, keep focusing on the referenced exercise.
@@ -98,17 +100,20 @@
 
       // Get the lastVisited object or an empty object
       const lastVisited = JSON.parse(localStorage.getItem("lastVisitedReminder")) || {};
+      const titles = JSON.parse($("#left-off-reminder-titles").text() || "{}");
 
       // Update lastVisited so that the last visited exercise is this exercise
-      lastVisited[instanceUrl] = { url: window.location.href, title };
+      lastVisited[instanceUrl] = { url: window.location.href, title, titles };
 
       localStorage.setItem("lastVisitedReminder", JSON.stringify(lastVisited));
     },
 
     nextExercise: function() {
       if (this.exercisesIndex < this.exercisesSize) {
-        this.exercises.eq(this.exercisesIndex).aplusExerciseLoad();
-        this.exercisesIndex++;
+        this.exercises.eq(this.exercisesIndex++).aplusExerciseLoad();
+      } else {
+        this.exerciseQueueFinished = true;
+        this.notifyExercisesLoaded();
       }
       this.dom_element.dispatchEvent(
         new CustomEvent("aplus:chapter-ready", {bubbles: true}));
@@ -116,6 +121,22 @@
       // Loading an exercise triggers a scroll event, but it isn't manual so
       // consecutiveScrollEvents is reset.
       this.consecutiveScrollEvents = 0;
+    },
+
+    trackSubmissionLoad: function(request) {
+      this.pendingSubmissionLoads++;
+      request.always(() => {
+        this.pendingSubmissionLoads--;
+        this.notifyExercisesLoaded();
+      });
+    },
+
+    notifyExercisesLoaded: function() {
+      if (this.exerciseQueueFinished && !this.pendingSubmissionLoads && !this.dom_element.dataset.chapterExercisesLoaded) {
+        this.dom_element.dataset.chapterExercisesLoaded = 'true';
+        this.dom_element.dispatchEvent(
+          new CustomEvent('aplus:chapter-exercises-loaded', {bubbles: true}));
+      }
     },
 
     readMessages: function() {
@@ -258,7 +279,7 @@
       this.element.append(this.loader);
 
       // Inputs are different from actual exercises and need only be loaded.
-      if (this.settings.input) this.load();
+      if (this.settings.input) this.load(true);
 
       if (!this.active_element && this.ajax) {
       // Add an Ajax exercise event listener to refresh the summary.
@@ -338,6 +359,9 @@
     load: function(onlyThis) {
       this.showLoader("load");
       var exercise = this;
+      const nextExercise = () => {
+        if (!onlyThis) exercise.chapter.nextExercise();
+      };
 
       if (exercise.settings.input) {
         var title = exercise.element.data("title");
@@ -350,8 +374,8 @@
         exercise.hideLoader();
         var input_form = exercise.makeInputForm(exercise.chapterID, title, type, def_val);
         exercise.update(input_form);
-        exercise.loadLastSubmission(input_form);
-        if (!onlyThis) exercise.chapter.nextExercise();
+        exercise.loadLastSubmission(input_form, false);
+        nextExercise();
       } else {
         var loadUrl = this.url;
         if (this.quiz) {
@@ -375,7 +399,7 @@
             } else {
               exercise.showLoader("error");
             }
-            if (!onlyThis) exercise.chapter.nextExercise();
+            nextExercise();
           })
           .done(function(data) {
             exercise.hideLoader();
@@ -384,13 +408,13 @@
             const hasFieldset = exercise.element.find('fieldset').length > 0;
             const isFeedback = exercise.element.hasClass("feedback");
             if (exercise.active_element) {
-              exercise.loadLastSubmission($(data));
+              exercise.loadLastSubmission($(data), false);
             } else if (hasTextarea && !hasFieldset && !isFeedback) { // Identify acceptPost exercises
               exercise.loadLastSubmission($(data), true);
             } else {
               exercise.renderMath();
-              if (!onlyThis) exercise.chapter.nextExercise();
             }
+            nextExercise();
            });
         }
     },
@@ -887,6 +911,7 @@
     fillFormInputs: function(submissionData, container) {
       if (!submissionData) return;
       submissionData.forEach(function([fieldName, fieldValue]) {
+        if (fieldName === '__grader_lang') return;
         const field = container.find('[name="' + fieldName + '"]');
         if (field.length === 0) return;
 
@@ -910,7 +935,7 @@
       });
     },
 
-    loadLastSubmission: function(input, fillInputs = false) {
+    loadLastSubmission: function(input, fillInputs) {
       var link = input.find(this.settings.last_submission_selector);
       var exercise = this;
       if (link.length > 0) {
@@ -927,7 +952,7 @@
           }
 
           this.showLoader("load");
-          $.ajax(url, {dataType: data_type})
+          const request = $.ajax(url, {dataType: data_type})
             .fail(function() {
               exercise.showLoader("error");
             })
@@ -967,12 +992,13 @@
 
               exercise.renderMath();
             });
+          this.chapter.trackSubmissionLoad(request);
+          return;
         } else {
           // the math must be rendered here even if there is no submission to load
           exercise.renderMath();
         }
       }
-      exercise.chapter.nextExercise();
     },
 
     showLoader: function(messageType) {

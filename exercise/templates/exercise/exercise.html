@@ -37,6 +37,8 @@
 		{% endif %}
 	{% endif %}
 >
+	{% localized_titles current.name as reminder_titles %}
+	{{ reminder_titles|json_script:"left-off-reminder-titles" }}
 	{% if latest_enrollment_submission_data %}
 		{{ latest_enrollment_submission_data|json_script:"enroll-submission-data" }}
 	{% endif %}
@@ -44,7 +46,7 @@
 		{% if issues and not submission_allowed %}
 			{% include 'exercise/_warnings_overlay.html' %}
 		{% endif %}
-		<div {% if disable_submit %}data-aplus-disable-submit="true"{% endif %}>
+		<div lang="{{ page.content_language|default:course_language }}" {% if disable_submit %}data-aplus-disable-submit="true"{% endif %}>
 			{{ page.content|safe }}
 		</div>
 	</div>
@@ -80,7 +82,7 @@
 <script src="{% static 'exercise/chapter.js' %}"></script>
 <script
 	src="{% static 'exercise/language_link.js' %}"
-	data-set-lang="{{ instance|url:'set-enrollment-language' }}"></script>
+	data-set-lang="{% if course_language_url %}{{ course_language_url }}{% else %}{{ instance|url:'set-enrollment-language' }}{% endif %}"></script>
 <script>
 // Visualize loading in case of slow POST operations.
 /*$(function() {

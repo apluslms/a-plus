@@ -1,12 +1,13 @@
 from typing import Any, Dict, List, Optional, Union
 
 from django import template
+from django.conf import settings
 from django.db import models
 from django.utils.safestring import mark_safe
-from django.utils.translation import get_language
 
 from course.models import CourseInstance, UserTagging
 from exercise.cache.points import ExercisePoints
+from lib.language import get_content_language
 from lib.localization_syntax import pick_localized
 from userprofile.models import UserProfile
 from ..cache.menu import CachedTopMenu
@@ -49,7 +50,13 @@ def group_select(context):
 
 @register.filter
 def parse_localization(entry):
-    return pick_localized(entry, get_language())
+    return pick_localized(entry, get_content_language())
+
+
+@register.simple_tag(takes_context=True)
+def localized_titles(context, entry):
+    languages = context.get('course_languages') or (code for code, _ in settings.LANGUAGES)
+    return {code: pick_localized(entry, code) for code in languages}
 
 
 @register.filter

@@ -1,7 +1,6 @@
 from datetime import date
 import logging
 from typing import Any, Dict, List
-from urllib.parse import unquote
 
 from django.conf import settings
 from django.contrib import messages
@@ -12,19 +11,17 @@ from django.core.cache.utils import make_template_fragment_key
 from django.http import HttpResponse, HttpResponseRedirect, HttpRequest
 from django.shortcuts import resolve_url
 from django.template.loader import TemplateDoesNotExist, get_template
-from django.urls import reverse, translate_url
+from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
-from django.utils.translation import (
-    check_for_language,
-    get_language
-)
+from django.utils.translation import get_language
 from django.utils.translation import gettext_lazy as _
 from django.utils.translation import gettext
 from django.views.decorators.http import require_POST
 
 from authorization.permissions import ACCESS
 from course.models import CourseInstance
-from lib.helpers import settings_text, remove_query_param_from_url, is_ajax
+from lib.helpers import settings_text
+from lib.language import language_redirect, supported_language
 from lib.viewbase import BaseView
 from userprofile.models import UserProfile
 from .viewbase import UserProfileView
@@ -92,38 +89,23 @@ class AplusLogoutView(LogoutView):
         return response
 
 def set_user_language(request):
-    """Overrides set_language function from django.views.i18n."""
-    LANGUAGE_PARAMETER = 'language'
-    # pylint: disable-next=redefined-builtin
-    next = remove_query_param_from_url(request.POST.get('next', request.GET.get('next')), 'hl')
-    if ((next or not is_ajax(request)) and
-            not url_has_allowed_host_and_scheme(url=next,
-                            allowed_hosts={request.get_host()},
-                            require_https=request.is_secure())):
-        next = remove_query_param_from_url(request.headers.get('referer'), 'hl')
-        next = next and unquote(next)  # HTTP_REFERER may be encoded.
-        if not url_has_allowed_host_and_scheme(url=next,
-                            allowed_hosts={request.get_host()},
-                            require_https=request.is_secure()):
-            next = '/'
-    response = HttpResponseRedirect(next) if next else HttpResponse(status=204)
+    response = language_redirect(request, keep_preview=request.POST.get('keep_course_preview') == '1')
     if request.method == 'POST':
-        lang_code = request.POST.get(LANGUAGE_PARAMETER)
-        if lang_code and check_for_language(lang_code):
-            if next:
-                next_trans = translate_url(next, lang_code)
-                if next_trans != next:
-                    response = HttpResponseRedirect(next_trans)
+        lang_code = supported_language(request.POST.get('language'))
+        if lang_code:
             if request.user.is_authenticated:
                 userprofile = request.user.userprofile
                 userprofile.language = lang_code
-                userprofile.save()
+                userprofile.save(update_fields=['language'])
             else:
                 response.set_cookie(
                     settings.LANGUAGE_COOKIE_NAME, lang_code,
                     max_age=settings.LANGUAGE_COOKIE_AGE,
                     path=settings.LANGUAGE_COOKIE_PATH,
                     domain=settings.LANGUAGE_COOKIE_DOMAIN,
+                    secure=settings.LANGUAGE_COOKIE_SECURE,
+                    httponly=settings.LANGUAGE_COOKIE_HTTPONLY,
+                    samesite=settings.LANGUAGE_COOKIE_SAMESITE,
                 )
     return response
 

@@ -19,34 +19,19 @@
 })(window, document);
 
 
-/**
-* Copy the hl (language) query parameter from the window location to the given
-* query string (type string, e.g., "?foo=bar").
-* If override is true, override a potentially existing hl parameter
-* in the query.
-*/
-function copyWindowHlParamToQuery(query, override) {
-  const windowParams = new URLSearchParams(window.location.search);
-  const queryParams = new URLSearchParams(query);
-  const windowhl = windowParams.get('hl');
-  if (windowhl !== null && (override || !queryParams.has('hl'))) {
-    queryParams.set('hl', windowhl);
-    return queryParams.toString(); // This does not include the question mark '?'.
-  }
-  return query;
-}
+function copyCoursePreviewLanguage(url) {
+  const {courseLanguageScope, ltiCourseLanguageScope} = document.body?.dataset || {};
+  const scopes = [courseLanguageScope, ltiCourseLanguageScope].filter(Boolean);
+  const language = new URLSearchParams(window.location.search).get('hl');
+  if (!scopes.length || !language) return url;
 
-/**
-* Copy the hl (language) query parameter from the window location to the given
-* URL (type string).
-* If override is true, override a potentially existing hl parameter
-* in the query.
-*/
-function copyWindowHlParamToUrl(url, override) {
-  const urlObj = new URL(url, window.location);
-  urlObj.search = copyWindowHlParamToQuery(urlObj.search, override);
-  // As an unintended side effect, this converts any relative URL to absolute.
-  return urlObj.href;
+  const target = new URL(url, window.location);
+  if (target.origin !== window.location.origin ||
+      !scopes.some(scope => target.pathname.startsWith(scope)) || target.searchParams.has('hl')) {
+    return url;
+  }
+  target.searchParams.set('hl', language);
+  return target.href;
 }
 
 
@@ -129,12 +114,6 @@ $(function () {
     $('.course-sidebar-expander').tooltip('hide');
     $('.course-sidebar-expander').toggleClass('d-none', !collapsed);
     $('.course-sidebar-collapser').toggleClass('d-none', collapsed);
-    $('#sidebar-lang-dropdown-label').toggleClass('d-none', collapsed);
-    if (collapsed) {
-      $('#sidebar-lang-dropdown').css("width", "28px").css("height", "28px");
-    } else {
-      $('#sidebar-lang-dropdown').css("width", "").css("height", "");
-    }
     localStorage.setItem('sidebarCollapsed', collapsed);
   };
 
@@ -816,21 +795,18 @@ $(function () {
       }
 
       if (!this.crossDomain) {
-        this.url = copyWindowHlParamToUrl(this.url, false);
+        this.url = copyCoursePreviewLanguage(this.url);
       }
     }
   });
 })(jQuery, document);
 
 /*
-* Listen to link click events and copy the hl query parameter from
-* the current url to the next.
-* Note! The hl parameter is used to force translations to a certain language
-* in the response.
+* Keep a course-language preview when following links within that course.
 */
 (function (window, document) {
   // Ignore links whose href starts with a '#', or Bootstrap tabs will break
-  $(document).on("click mousedown contextmenu", 'a[href]:not([href^="#"])', function (event) {
+  $(document).on("click mousedown contextmenu", 'a[href]:not([href^="#"], [data-language-switch], .change-language)', function (event) {
     if (
       // The click event is only triggered for the primary mouse button
       // (usually left). The mousedown event is needed for the middle mouse
@@ -844,18 +820,12 @@ $(function () {
       this.protocol === window.location.protocol &&
       this.host === window.location.host // hostname:port
     ) {
-      this.search = copyWindowHlParamToQuery(this.search, false);
+      this.href = copyCoursePreviewLanguage(this.href);
     }
   });
 
 })(window, document);
 
-
-function changeLanguage(lang) {
-    const url = new URL(window.location.href);
-    url.searchParams.set('hl', lang);
-    window.location.href = url.toString();
-}
 
 // Some automatic conversion for material that is not yet updated to BS5
 $(document).ready(function() {

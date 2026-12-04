@@ -4,11 +4,12 @@
 function _typeof(obj) { "@babel/helpers - typeof"; return _typeof = "function" == typeof Symbol && "symbol" == typeof Symbol.iterator ? function (obj) { return typeof obj; } : function (obj) { return obj && "function" == typeof Symbol && obj.constructor === Symbol && obj !== Symbol.prototype ? "symbol" : typeof obj; }, _typeof(obj); }
 var Polyglot = require('node-polyglot');
 var defaultLang = 'en';
-var lang = $('html').attr('lang').slice(0, 2) || defaultLang;
+var lang = ($('html').attr('lang') || defaultLang).toLowerCase();
+var baseLang = lang.split('-', 1)[0];
 
 // Give a warning if locale is not english. Return the transformed phrase
 function onMissingKey(key, opts, locale) {
-  if (locale !== defaultLang) {
+  if (baseLang !== defaultLang) {
     console.warn('Missing translation for key: "' + key + '"');
   }
   return Polyglot.transformPhrase(key, opts, locale);
@@ -68,15 +69,22 @@ function djangoToPolyglot(data) {
 function on_ready() {
   // Load the translation files from the URLs specified in the link tags which
   // have a data-translation attribute and hreflang matching the current language.
-  var translationFiles = $("link[data-translation][hreflang=".concat(lang, "]")).map(function (i, e) {
-    return $(e).attr('href');
+  var bundles = new Map();
+  $('link[data-translation][hreflang][href]').each(function (_index, link) {
+    var locale = link.hreflang.toLowerCase();
+    if (locale !== lang && locale !== baseLang) return;
+    var url = new URL(link.href);
+    var suffix = ".".concat(locale, ".json");
+    var bundle = link.dataset.translationBundle || (url.pathname.toLowerCase().endsWith(suffix) ? url.origin + url.pathname.slice(0, -suffix.length) : url.href);
+    if (!bundles.has(bundle) || locale === lang) bundles.set(bundle, url.href);
   });
+  var translationFiles = Array.from(bundles.values());
   var readyEvent = 'aplus:translation-ready';
   if (translationFiles.length === 0) {
     $(document).trigger(readyEvent);
   }
   var filesLoaded = 0;
-  translationFiles.each(function (i, path) {
+  translationFiles.forEach(function (path) {
     $.ajax(path, {
       dataType: 'json'
     }).done(function (data) {

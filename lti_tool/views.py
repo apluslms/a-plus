@@ -16,13 +16,14 @@ from pylti1p3.deep_link_resource import DeepLinkResource
 from pylti1p3.lineitem import LineItem
 from pylti1p3.exception import LtiException
 
-from course.views import InstanceView, ModuleView
+from course.views import InstanceView, LanguageView, ModuleView
 from course.models import CourseInstance, Enrollment, CourseModule
 from course.viewbase import CourseInstanceBaseView, CourseModuleBaseView
 from exercise.cache.points import LearningObjectEntryBase
 from exercise.viewbase import ExerciseBaseView
 from exercise.models import LearningObject, BaseExercise
 from exercise.views import ExerciseView, SubmissionView
+from lib.language import course_language_session_key, course_language_variant, supported_language
 from lib.localization_syntax import pick_localized
 from lib.viewbase import BaseTemplateView, BaseRedirectView, BaseMixin
 from authorization.permissions import ACCESS
@@ -30,6 +31,7 @@ from .utils import (
     get_tool_conf,
     get_launch_data_storage,
     get_launch_url,
+    has_lti_access_to_course,
     parse_lti_session_params,
 )
 
@@ -54,7 +56,7 @@ class LtiLaunchView(BaseRedirectView):
 
     access_mode = ACCESS.ANONYMOUS
 
-    def post(self, request, *args, **kwargs):
+    def post(self, request, *args, **kwargs): # pylint: disable=too-many-locals
         tool_conf = get_tool_conf()
         launch_data_storage = get_launch_data_storage()
         message_launch = DjangoMessageLaunch(self.request, tool_conf, launch_data_storage=launch_data_storage)
@@ -77,9 +79,10 @@ class LtiLaunchView(BaseRedirectView):
                 last_name=self.message_launch_data["family_name"],
             )
             profile = self.user.userprofile
-            profile.language = (
-                self.message_launch_data["https://purl.imsglobal.org/spec/lti/claim/launch_presentation"]["locale"]
-            )
+            presentation = self.message_launch_data.get(
+                "https://purl.imsglobal.org/spec/lti/claim/launch_presentation"
+            ) or {}
+            profile.language = supported_language(presentation.get("locale")) or ''
             profile.student_id = (
                 self.message_launch_data["https://purl.imsglobal.org/spec/lti/claim/lis"]["person_sourcedid"]
             )
@@ -99,7 +102,10 @@ class LtiLaunchView(BaseRedirectView):
             roles = self.message_launch_data["https://purl.imsglobal.org/spec/lti/claim/roles"]
             is_course_teacher = instance.is_course_staff(self.user)
             if "http://purl.imsglobal.org/vocab/lis/v2/membership#Learner" in roles and not is_course_teacher:
-                instance.enroll_student(self.user)
+                language = course_language_variant(
+                    instance.languages, request.session.get(course_language_session_key(instance.pk)),
+                )
+                instance.enroll_student(self.user, language=language or '')
 
             if "exercise_path" in launch_params:
                 url_params = {
@@ -144,6 +150,19 @@ class LtiSessionMixin(BaseMixin):
             "disable_staff_nav",
             "submission_poll_ready_url_name",
         )
+        if getattr(self, 'instance', None):
+            self.lti_course_language_scope = self.instance.get_url('lti-course')
+            self.course_language_url = self.instance.get_url('lti-set-enrollment-language')
+            self.note('lti_course_language_scope', 'course_language_url')
+
+
+class LtiLanguageView(LtiSessionMixin, LanguageView):
+    access_mode = ACCESS.ENROLLED
+
+    def post(self, request, *args, **kwargs):
+        if not has_lti_access_to_course(request, self, self.instance):
+            raise PermissionDenied()
+        return super().post(request, *args, **kwargs)
 
 
 class LtiInstanceView(LtiSessionMixin, InstanceView):

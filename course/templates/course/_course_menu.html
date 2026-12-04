@@ -7,8 +7,6 @@
 
 {% prepare_course_menu %}
 
-{% get_current_language as LANGUAGE_CODE %}
-
 <li>
 	<a href="#course-content" class="skip-link page-skip-link d-none d-sm-block">
 		<span class="">{% translate "SKIP_COURSE_NAVIGATION" %}</span>
@@ -26,35 +24,6 @@
 		</button>
 	</div>
 </div>
-
-{% if instance.language|first == "|" %}
-<div class="sidebar-lang-menu d-block dropdown mb-1">
-	<button class="aplus-button--secondary aplus-button--sm" id="sidebar-lang-dropdown" type="button"
-		data-bs-toggle="dropdown" title="{% translate "CHANGE_LANGUAGE" %}"
-		aria-label="{% translate "CHANGE_LANGUAGE" %}" aria-haspopup="true" aria-expanded="false"
-	>
-		<i class="bi bi-translate" alt="" data-bs-toggle="tooltip"
-			data-bs-placement="right"
-			title="{% translate "CHANGE_LANGUAGE" %}">
-		</i>
-		<span id="sidebar-lang-dropdown-label">{% translate "LANGUAGE" %}</span>
-	</button>
-	<ul class="dropdown-menu dropdown-menu-end" aria-labelledby="sidebar-lang-dropdown" style="min-width: 8rem;">
-		{% for language in instance.language|list_languages %}
-		<li class="dropdown-item p-0">
-			<form action="{{ instance|url:'set-enrollment-language' }}" method="post">
-				{% csrf_token %}
-				<input name="next" type="hidden" value="{{ request.get_full_path }}" />
-				<input name="language" type="hidden" value="{{ language }}" />
-				<button type="submit" {% if LANGUAGE_CODE == language %}aria-current="true"{% endif %}>
-					{{ language|language_name_local }} {% if LANGUAGE_CODE == language %}<span class="bi bi-check"></span>{% endif %}
-				</button>
-			</form>
-		</li>
-		{% endfor %}
-	</ul>
-</div>
-{% endif %}
 
 <li class="nav-item">
 	<a class="nav-link menu-home" href="{{ instance|url }}">

@@ -57,6 +57,16 @@ Under `services`, add moodle:
 ```
 Create the `local_settings.py` file in the a-plus repo under the `aplus` directory next to the `settings.py` file.
 Copy-paste settings from `doc/lti_local_settings.py` and modify them if necessary.
+
+For a cross-site Moodle iframe, A+ needs both its session and CSRF cookies.
+With an HTTPS `BASE_URL`, the example sets `SESSION_COOKIE_SAMESITE` and
+`CSRF_COOKIE_SAMESITE` to `"None"` and both corresponding `*_COOKIE_SECURE`
+settings to `True`. Use HTTPS for the browser-facing A+ and Moodle URLs and
+allow third-party cookies for the iframe. With an HTTP `BASE_URL`, the example
+leaves Django's cookie defaults in place. For HTTP iframe testing, use the same
+site for both services (for example, two ports on `localhost`). The `plus` and
+`moodle` hostnames below are cross-site even if they resolve to the same IP.
+
 In docker-compose.yml, add the following line in `services.plus.environment`:
 ```
 APLUS_LOCAL_SETTINGS: '/srv/aplus/aplus/local_settings.py'

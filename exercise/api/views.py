@@ -313,7 +313,7 @@ class ExerciseSubmissionsViewSet(NestedViewSetMixin,
                     LearningObject.STATUS.ENROLLMENT,
                     LearningObject.STATUS.ENROLLMENT_EXTERNAL,
                 ) and new_submission.status == Submission.STATUS.READY:
-                    self.instance.enroll_student(request.user)
+                    self.instance.enroll_student(request.user, language=self.course_language_preference or '')
 
                 status_code = status.HTTP_201_CREATED
                 headers = {

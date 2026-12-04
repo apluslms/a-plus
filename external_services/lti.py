@@ -3,7 +3,8 @@ from urllib.parse import urlsplit, urljoin
 
 from django.conf import settings
 from django.http import Http404
-from django.utils.translation import get_language, gettext_lazy as _
+from django.utils.translation import gettext_lazy as _
+from lib.language import get_content_language
 from rest_framework.reverse import reverse
 from rest_framework.settings import api_settings
 from oauthlib.common import urldecode
@@ -72,7 +73,7 @@ class LTIRequest:
             "context_title": course.name,
             "context_label": course.code,
 
-            "launch_presentation_locale": get_language(),
+            "launch_presentation_locale": get_content_language(),
             "launch_presentation_document_target":
                 "iframe" if exercise and exercise.open_in_iframe else "window",
             "launch_presentation_return_url": urljoin(settings.BASE_URL, instance.get_absolute_url()),

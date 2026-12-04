@@ -21,6 +21,7 @@ class ExercisePage:
             if hasattr(exercise, 'max_points') else 0
         self.head = ""
         self.content = ""
+        self.content_language: Optional[str] = None
         self.clean_content = ""
         self.last_modified = ""
         self.exercise_version = ""  # Content hash supplied by MOOC-Grader
@@ -104,6 +105,8 @@ class ExercisePage:
         for field_element in field_elements:
             field_element = cast(Tag, field_element)
             field_name = cast(str, field_element.get('name'))
+            if field_name == '__grader_lang':
+                continue
             if field_name not in field_values:
                 disable_file_input_field = (
                     feedback_revealed is False
