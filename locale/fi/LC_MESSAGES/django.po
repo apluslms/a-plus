@@ -696,11 +696,15 @@ msgstr "Arkistointiajan tulee olla saattohoidon jälkeen."
 
 #: course/models.py
 msgid "COURSE_INSTANCE_ERROR_LANGUAGE(S)_MISSING_FROM_SETTINGS"
-msgstr "Palvelun asetuksista puuttuva(t) kielikoodi(t):"
+msgstr "Kurssin kielikoodeja ei tueta: "
 
 #: course/models.py
 msgid "COURSE_INSTANCE_ERROR_LANGUAGE_MISSING_FROM_SETTINGS"
-msgstr "Kielikoodi puuttuu palvelun asetuksista."
+msgstr "Kurssin kielikoodia ei tueta."
+
+#: news/forms.py
+msgid "ALL_LANGUAGES"
+msgstr "Kaikki kielet"
 
 #: course/models.py
 msgid "LABEL_HOOK_URL"
@@ -988,6 +992,33 @@ msgstr "Vaihda kieli"
 #: news/templates/news/list.html userprofile/templates/userprofile/profile.html
 msgid "LANGUAGE"
 msgstr "Kieli"
+
+msgid "INTERFACE_LANGUAGE"
+msgstr "Käyttöliittymä"
+
+msgid "COURSE_CONTENT_LANGUAGE"
+msgstr "Kurssin sisältö"
+
+msgid "SELECT_COURSE_TO_CHANGE_LANGUAGE"
+msgstr "Valitse kurssi, niin voit vaihtaa sen sisällön kieltä."
+
+msgid "COURSE_LANGUAGE_FOLLOWS_INTERFACE"
+msgstr "Tämän kurssin sisältö seuraa käyttöliittymän kieltä."
+
+msgid "FOLLOW_INTERFACE_LANGUAGE"
+msgstr "Seuraa käyttöliittymän kieltä"
+
+msgid "COURSE_LANGUAGE_ONLY -- %(language)s"
+msgstr "Saatavilla vain kielellä %(language)s"
+
+msgid "COURSE_LANGUAGE_PREVIEW -- %(language)s"
+msgstr "Kurssin sisällön esikatselukieli: %(language)s. Tallennettu valintasi ei ole muuttunut."
+
+msgid "END_LANGUAGE_PREVIEW"
+msgstr "Lopeta esikatselu"
+
+msgid "LANGUAGE_SWITCH_UNSAVED_CHANGES"
+msgstr "Kielen vaihtaminen lataa sivun uudelleen. Tallentamattomat vastaukset voivat kadota. Jatketaanko?"
 
 #: course/templates/course/_course_menu.html
 #: course/templates/course/_siblings.html exercise/templates/exercise/toc.html

@@ -1,0 +1,62 @@
+{% load course i18n %}
+{% get_available_languages as interface_languages %}
+<div class="dropdown language-menu">
+	<button class="btn btn-link py-2 px-2 px-lg-2 dropdown-toggle d-flex align-items-center gap-1"
+		id="language-menu-toggle" type="button" data-bs-toggle="dropdown" data-bs-display="static"
+		aria-expanded="false" aria-label="{% translate 'LANGUAGE' %}" title="{% translate 'CHANGE_LANGUAGE' %}">
+		<i class="bi bi-translate" aria-hidden="true"></i>
+		<span class="d-none d-md-inline">{% translate "LANGUAGE" %}</span>
+	</button>
+	<div class="dropdown-menu dropdown-menu-end position-absolute overflow-auto"
+		aria-labelledby="language-menu-toggle" style="min-width: min(15rem, 90vw); max-width: 90vw; max-height: 65vh">
+		<h2 class="dropdown-header text-body-secondary fw-semibold mt-0" id="interface-language-heading">{% translate "INTERFACE_LANGUAGE" %}</h2>
+		<form action="{% url 'set-user-language' %}" method="post" aria-labelledby="interface-language-heading" data-language-switch>
+			{% csrf_token %}
+			<input type="hidden" name="next" value="{{ request.get_full_path }}" />
+			{% if query_language %}<input type="hidden" name="keep_course_preview" value="1" />{% endif %}
+			{% for code, name in interface_languages %}
+			<button class="dropdown-item d-flex align-items-center justify-content-between gap-2" type="submit"
+				name="language" value="{{ code }}" {% if code == request.LANGUAGE_CODE %}aria-current="true"{% endif %}>
+				<span lang="{{ code }}">{{ code|language_name_local }}</span>
+				{% if code == request.LANGUAGE_CODE %}<i class="bi bi-check2" aria-hidden="true"></i>{% endif %}
+			</button>
+			{% endfor %}
+		</form>
+		<hr class="dropdown-divider" />
+		<h2 class="dropdown-header text-body-secondary fw-semibold mt-0" id="course-language-heading">{% translate "COURSE_CONTENT_LANGUAGE" %}</h2>
+		{% if course_languages|length > 1 %}
+		<form action="{% if course_language_url %}{{ course_language_url }}{% else %}{{ instance|url:'set-enrollment-language' }}{% endif %}"
+			method="post" aria-labelledby="course-language-heading" data-language-switch>
+			{% csrf_token %}
+			<input type="hidden" name="next" value="{{ request.get_full_path }}" />
+			<button class="dropdown-item d-flex align-items-center justify-content-between gap-2 text-wrap" type="submit"
+				name="language" value="" {% if not course_language_preference %}aria-current="true"{% endif %}>
+				<span>{% translate "FOLLOW_INTERFACE_LANGUAGE" %}
+					(<span lang="{{ course_follow_language }}">{{ course_follow_language|language_name_local }}</span>)</span>
+				{% if not course_language_preference %}<i class="bi bi-check2" aria-hidden="true"></i>{% endif %}
+			</button>
+			{% for code in course_languages %}
+			<button class="dropdown-item d-flex align-items-center justify-content-between gap-2" type="submit"
+				name="language" value="{{ code }}" {% if code == course_language_preference %}aria-current="true"{% endif %}>
+				<span lang="{{ code }}">{{ code|language_name_local }}</span>
+				{% if code == course_language_preference %}<i class="bi bi-check2" aria-hidden="true"></i>{% endif %}
+			</button>
+			{% endfor %}
+		</form>
+		{% elif course_languages %}
+		<p class="dropdown-item-text mb-0 text-wrap text-body-secondary">
+			<small>
+			{% blocktranslate trimmed with language=course_language|language_name_translated %}COURSE_LANGUAGE_ONLY -- {{ language }}{% endblocktranslate %}
+			</small>
+		</p>
+		{% else %}
+		<p class="dropdown-item-text mb-0 text-wrap text-body-secondary">
+			{% if instance %}
+			<small>{% translate "COURSE_LANGUAGE_FOLLOWS_INTERFACE" %}</small>
+			{% else %}
+			<small>{% translate "SELECT_COURSE_TO_CHANGE_LANGUAGE" %}</small>
+			{% endif %}
+		</p>
+		{% endif %}
+	</div>
+</div>

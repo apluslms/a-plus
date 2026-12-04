@@ -1,4 +1,6 @@
 from django import forms
+from django.conf import settings
+from django.utils.translation import get_language_info
 from django.utils.translation import gettext_lazy as _
 
 from .models import News
@@ -6,6 +8,7 @@ from .models import News
 
 class NewsForm(forms.ModelForm):
 
+    language = forms.ChoiceField(label=_('LANGUAGE'))
     email_students = forms.BooleanField(
         required=False,
         label=_("SEND_EMAIL_TO_STUDENTS"),
@@ -14,6 +17,16 @@ class NewsForm(forms.ModelForm):
         required=False,
         label=_("SEND_EMAIL_TO_STAFF"),
     )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        course_languages = self.instance.course_instance.languages if self.instance.course_instance_id else []
+        languages = course_languages or [code for code, _ in settings.LANGUAGES]
+        if self.instance.pk and self.instance.language not in ['-', *languages]:
+            languages = [*languages, self.instance.language]
+        self.fields['language'].choices = [('-', _('ALL_LANGUAGES'))] + [
+            (code, get_language_info(code)['name_local']) for code in languages
+        ]
 
     class Meta:
         model = News

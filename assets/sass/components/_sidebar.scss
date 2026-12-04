@@ -16,13 +16,6 @@
 	}
 }
 
-#sidebar-lang-dropdown {
-	padding: 3px 6px 3px 6px;
-	@media (max-width: 767px) {
-		display: none;
-	}
-}
-
 .course-sidebar-button {
 	span {
 		width: 22px;
@@ -88,9 +81,6 @@
 	}
 	button.btn-close {
 		display: block !important;
-	}
-	#sidebar-lang-dropdown {
-		display: block;
 	}
 }
 

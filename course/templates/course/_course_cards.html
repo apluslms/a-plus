@@ -18,10 +18,10 @@
 				</div>
 				{% endif %}
 				<div class="card-body">
-					<h3 class="card-title" lang="{{ instance.language }}">
+					<h3 class="card-title" {% if instance.languages|length == 1 %}lang="{{ instance.default_language }}"{% endif %}>
 						{{ instance.course.name|parse_localization }}<br />
 					</h3>
-					<p class="card-subtitle" lang="{{ instance.language }}">
+					<p class="card-subtitle" {% if instance.languages|length == 1 %}lang="{{ instance.default_language }}"{% endif %}>
 						{{ instance.instance_name|parse_localization }}
 					</p>
 					<p class="card-text">

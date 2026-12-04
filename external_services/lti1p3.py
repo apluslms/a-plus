@@ -5,6 +5,7 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied
 from django.urls import reverse
+from django.utils.translation import get_language
 from aplus.api import api_reverse
 
 import jwt
@@ -14,6 +15,7 @@ from oauthlib.common import Request as OAuthRequest
 from oauthlib.oauth2.rfc6749.errors import OAuth2Error
 
 from lib.helpers import build_aplus_url
+from lib.language import choose_course_language
 from exercise.exercise_models import LTI1p3Exercise
 from course.models import CourseInstance
 from .models import LTI1p3Service
@@ -72,7 +74,7 @@ class LTI1p3AuthValidator(OIDCRequestValidator):
     @param user: Django user associated with HTTP requests, when used in login
     authorization request triggered by A+ user.
     None, if request has originated from LTI tool.
-    
+
     @param params: URL query parameters from OAuth request.
     """
     def __init__(self, user: User, params: dict, message_hint: Optional[str]):
@@ -193,7 +195,13 @@ class LTI1p3AuthValidator(OIDCRequestValidator):
         _add_claim(id_token, "roles", roles)
 
     def _set_launch_presentation(self, id_token: dict) -> None:
-        param = { "locale": self.user.userprofile.language }
+        enrollment = self.instance.get_enrollment_for(self.user)
+        param = {"locale": choose_course_language(
+            self.instance.languages,
+            enrollment.language if enrollment else None,
+            self.user.userprofile.language,
+            get_language(),
+        )}
         if self.exercise and self.exercise.open_in_iframe:
             param.update({ "document_target": "iframe" })
         else:

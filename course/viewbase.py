@@ -1,18 +1,16 @@
-from django.shortcuts import get_object_or_404, redirect, render
-from django.utils import translation
+from django.shortcuts import get_object_or_404, redirect
 from django.utils.functional import cached_property
-from django.utils.translation import get_language, get_language_info
+from django.utils.translation import get_language
 
 from authorization.permissions import ACCESS
-from aplus.helpers_views import get_context
 from exercise.cache.content import CachedContent
 from exercise.cache.points import CachedPoints
-from lib.helpers import remove_query_param_from_url, update_url_params
+from lib.helpers import remove_query_param_from_url
+from lib.language import ContentLanguage, choose_course_language, course_language_session_key, course_language_variant
 from lib.viewbase import BaseTemplateView
 from userprofile.viewbase import UserProfileMixin
 from exercise.models import LearningObject
 from .cache.students import CachedStudent
-from .exceptions import TranslationNotFound
 from .permissions import (
     CourseVisiblePermission,
     CourseModulePermission,
@@ -91,63 +89,35 @@ class CourseInstanceBaseMixin:
     def get_resource_objects(self):
         super().get_resource_objects()
         instance = self.get_course_instance_object()
-        if instance is not None: # pylint: disable=too-many-nested-blocks
+        if instance is not None:
             self.instance = instance
             user = self.request.user
-            is_real_user = user.is_authenticated and not user.is_anonymous
             self.is_student = self.instance.is_student(user)
             self.is_assistant = self.instance.is_assistant(user)
             self.is_teacher = self.instance.is_teacher(user)
             self.is_course_staff = self.is_teacher or self.is_assistant
             self.url_without_language = remove_query_param_from_url(self.request.get_full_path(), 'hl')
             self.url_without_limited = remove_query_param_from_url(self.request.get_full_path(), 'limited')
-            self.query_language = None
-            self.user_language = None
             self.pseudonymize = self.request.session.get('pseudonymize', False)
+            self.select_course_language()
             self.note(
                 "instance", "is_student", "is_assistant", "is_teacher", "is_course_staff",
-                "url_without_language", "query_language", "user_language", "pseudonymize"
+                "url_without_language", "query_language", "pseudonymize", "course_language",
+                "course_language_preference", "course_follow_language", "course_languages",
             )
 
-            # Try to find a language that is defined for this course instance
-            # and apply it
-            if self.instance.language:
-                instance_languages = self.instance.language.strip('|').split('|')
-                instance_def_language = instance_languages[0]
-                instance_languages = set(instance_languages)
-
-                languages = []
-                if self.user_course_data and self.user_course_data.language:
-                    languages.append(self.user_course_data.language)
-                if is_real_user and user.userprofile.language:
-                    languages.append(user.userprofile.language)
-                languages.append(get_language())
-
-                query_language = self.request.GET.get('hl')
-                if query_language:
-                    if query_language[:2] in instance_languages:
-                        language = query_language
-                        if languages:
-                            self.user_language = languages[0]
-                            if self.user_language[:2] != query_language[:2]:
-                                self.query_language = query_language
-                    else:
-                        raise TranslationNotFound
-                else:
-                    for lang in languages:
-                        if lang[:2] in instance_languages:
-                            language = lang
-                            break
-                    else:
-                        language = instance_def_language
-
-                language = language[:2]
-                # Override request.LANGUAGE_CODE. It is set in lib/middleware.py
-                # (class LocaleMiddleware) based on the userprofile.language.
-                # The middleware can not easily access the course context and
-                # the language from the enrollment. That is fixed here.
-                self.request.LANGUAGE_CODE = language
-                translation.activate(language)
+    def select_course_language(self):
+        self.course_languages = self.instance.languages
+        enrollment = self.user_course_data
+        self.course_language_preference = course_language_variant(
+            self.course_languages,
+            (enrollment.language if enrollment else '')
+            or self.request.session.get(course_language_session_key(self.instance.pk)),
+        )
+        self.course_follow_language = choose_course_language(self.course_languages, get_language())
+        self.query_language = course_language_variant(self.course_languages, self.request.GET.get('hl'))
+        self.course_language = self.query_language or self.course_language_preference or self.course_follow_language
+        ContentLanguage().code = self.course_language
 
     def get_access_mode(self):
         access_mode = super().get_access_mode()
@@ -161,26 +131,6 @@ class CourseInstanceBaseMixin:
                 access_mode = ACCESS.ANONYMOUS
 
         return access_mode
-
-    def handle_exception(self, exc):
-        if isinstance(exc, TranslationNotFound):
-            context = get_context(self.request)
-            context["error_msg"] = str(exc)
-            instance_languages = self.instance.language.strip("|").split("|")
-            url = remove_query_param_from_url(self.request.get_full_path(), 'hl')
-            for i, lang in enumerate(instance_languages):
-                instance_languages[i] = {
-                    "name": get_language_info(lang)['name'],
-                    "url": update_url_params(url, {'hl' : lang})
-                }
-            context["languages"] = instance_languages
-            return render(
-                self.request,
-                '404.html',
-                context,
-                status=404
-            )
-        return super().handle_exception(exc)
 
 class CourseInstanceMixin(CourseInstanceBaseMixin, UserProfileMixin):
     def get_course_instance_object(self) -> CourseInstance:
@@ -220,6 +170,11 @@ class CourseInstanceBaseView(CourseInstanceMixin, BaseTemplateView):
 
 class EnrollableViewMixin(CourseInstanceMixin):
     access_mode = ACCESS.ENROLL
+
+    def enroll_student(self, *, use_pending=False):
+        return self.instance.enroll_student(
+            self.request.user, use_pending=use_pending, language=self.course_language_preference or '',
+        )
 
     def get_common_objects(self):
         self.enrolled = self.is_student

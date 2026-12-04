@@ -18,7 +18,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.utils.formats import date_format
 from django.utils.text import format_lazy
-from django.utils.translation import get_language, gettext_lazy as _
+from django.utils.translation import gettext_lazy as _
 
 from aplus.api import api_reverse
 from authorization.models import JWTAccessible
@@ -47,6 +47,7 @@ from lib.helpers import (
     build_aplus_url,
 )
 from lib.models import UrlMixin
+from lib.language import get_content_language
 from lib.localization_syntax import pick_localized
 from lib.validators import generate_url_key_validator
 from userprofile.models import UserProfile
@@ -401,7 +402,7 @@ class LearningObject(LearningObjectProto, ModelWithInheritance):
         page = ExercisePage(self)
         if not self.service_url:
             return page
-        language = get_language()
+        language = get_content_language()
         cache = ExerciseCache(self, language, request, students, url_name, ordinal)
         page.head = cache.head()
         page.content = cache.content()
@@ -445,10 +446,10 @@ class LearningObject(LearningObjectProto, ModelWithInheritance):
         return [(url,url.split('/')[-1].split('?', 1)[0]) for url in entries.split()]
 
     def get_models(self):
-        return self.get_models_by_language(get_language())
+        return self.get_models_by_language(get_content_language())
 
     def get_templates(self):
-        entries = pick_localized(self.templates, get_language())
+        entries = pick_localized(self.templates, get_content_language())
         return [(url,url.split('/')[-1].split('?', 1)[0]) for url in entries.split()]
 
     def get_form_spec_keys(self, include_static_fields=False):
@@ -1254,7 +1255,7 @@ class LTIExercise(BaseExercise):
         if not students:
             return ExercisePage(self)
 
-        language = get_language()
+        language = get_content_language()
         url = self.get_service_url(language)
         lti = self._get_lti(students[0].user, students, request)
 

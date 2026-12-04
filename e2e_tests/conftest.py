@@ -6,6 +6,11 @@ import pytest
 import requests
 
 
+@pytest.fixture(scope="session")
+def browser_context_args(browser_context_args):
+    return {**browser_context_args, "locale": "en-US"}
+
+
 @pytest.fixture(scope="session", autouse=True)
 def django_server():
     # Start containers

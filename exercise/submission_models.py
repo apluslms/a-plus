@@ -12,7 +12,7 @@ from django.db.models import F
 from django.db.models.signals import post_delete
 from django.http.request import HttpRequest
 from django.utils import timezone
-from django.utils.translation import get_language, gettext_lazy as _
+from django.utils.translation import gettext_lazy as _
 
 from course.models import SubmissionTag
 from exercise.protocol.exercise_page import ExercisePage
@@ -26,6 +26,7 @@ from lib.helpers import (
     safe_file_name,
     Enum,
 )
+from lib.language import choose_course_language, get_content_language, override_content_language
 from lib.localization_syntax import pick_localized
 from lib.models import UrlMixin
 from lti_tool.utils import has_lti_access_to_course
@@ -261,8 +262,12 @@ class SubmissionManager(JWTAccessible["Submission"], models.Manager):
         except json.JSONDecodeError as exc:
             raise ValueError("The content of the field __aplus__ is not valid json") from exc
         meta_data_dict.pop('exercise_version', None)
-        if 'lang' not in meta_data_dict:
-            meta_data_dict['lang'] = get_language()
+        meta_data_dict['lang'] = choose_course_language(
+            exercise.course_instance.languages,
+            request.POST.get('__grader_lang'),
+            meta_data_dict.get('lang'),
+            get_content_language(),
+        )
 
         try:
             if ('lti-launch-id' in request.session
@@ -608,12 +613,17 @@ class Submission(SubmissionProto, models.Model):
         """
         # Load the exercise page and parse its contents
         submitters = list(self.submitters.all())
-        page = self.exercise.as_leaf_class().load(
-            request,
-            submitters,
-            url_name='exercise',
-            ordinal=self.ordinal_number(),
+        language = choose_course_language(
+            self.exercise.course_instance.languages, self.lang, get_content_language(),
         )
+        with override_content_language(language):
+            page = self.exercise.as_leaf_class().load(
+                request,
+                submitters,
+                url_name='exercise',
+                ordinal=self.ordinal_number(),
+            )
+        page.content_language = language
         data = pairs_to_dict(self.submission_data) if self.submission_data else None
         page.populate_form(
             field_values=data,
@@ -783,11 +793,14 @@ class Submission(SubmissionProto, models.Model):
 
     @property
     def lang(self):
-        try:
-            return self.meta_data.get('lang', None)
-        except AttributeError:
-            # Handle cases where database includes null or non dictionary json
-            return None
+        language = self.meta_data.get('lang') if isinstance(self.meta_data, dict) else None
+        if isinstance(language, str) and language:
+            return language
+        if isinstance(self.submission_data, list):
+            for entry in self.submission_data:
+                if isinstance(entry, (list, tuple)) and len(entry) == 2 and entry[0] == '__grader_lang':
+                    return entry[1] if isinstance(entry[1], str) else None
+        return None
 
     @property
     def is_approvable(self):
@@ -1034,7 +1047,7 @@ class PendingSubmissionManager(models.Manager):
         total_retries = sum(entry['num_retries'] for entry in total_retries_per_exercise)
         # Check if the grader can be considered unstable on this course instance
         if total_retries > settings.GRADER_STABLE_THRESHOLD:
-            lang = get_language()
+            lang = get_content_language()
             exercises = ", ".join(
                 f"'{pick_localized(entry['submission__exercise__name'], lang)}'"
                 for entry in total_retries_per_exercise

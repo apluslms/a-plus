@@ -149,7 +149,9 @@
 			{% endif %}
 		</div>
 
-		{{ module.introduction|safe }}
+		{% if module.introduction %}
+		<div lang="{{ course_language }}">{{ module.introduction|parse_localization|safe }}</div>
+		{% endif %}
 		{% if student %}
 			{% adddeviationsbutton instance module submitters=student %}
 		{% endif %}

@@ -106,7 +106,8 @@ class ExerciseCache(CachedAbstract):
 
 
 def invalidate_instance(instance: 'CourseInstance') -> None:
+    languages = instance.languages or [code for code, _ in settings.LANGUAGES]
     for module in instance.course_modules.all():
         for exercise in module.learning_objects.all():
-            for language,_ in settings.LANGUAGES:
+            for language in languages:
                 ExerciseCache.invalidate(exercise, modifiers=[language])
