@@ -29,9 +29,10 @@
 		<input
 			type="text"
 			id="{{ widget_id }}_input"
-			class="form-control rounded-0"
+			class="form-control"
 			placeholder="{% translate 'ENTER_EMAIL_TO_ADD' %}"
 			aria-label="{% translate 'ENTER_EMAIL_TO_ADD' %}"
+			aria-describedby="{{ widget_id }}_add_btn"
 		/>
 		<button
 			class="btn btn-outline-secondary"
