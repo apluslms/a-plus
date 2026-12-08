@@ -711,10 +711,8 @@ class Submission(SubmissionProto, models.Model):
         early_bonus_applied = False
 
         module = exercise.course_module
-        bonus_fraction, _ = module.get_early_submission_bonus_tier(self.submission_time)
-
-        if bonus_fraction > 0:
-            adjusted_grade *= 1.0 + module.early_submission_bonus * bonus_fraction
+        if self.early_submission_bonus_percentage > 0:
+            adjusted_grade *= 1.0 + self.early_submission_bonus_percentage / 100
             early_bonus_applied = True
 
         if not no_penalties:
@@ -739,6 +737,20 @@ class Submission(SubmissionProto, models.Model):
             assert 0 <= self.grade <= round(self.exercise.max_points * (1.0 + module.early_submission_bonus))
         else:
             assert 0 <= self.grade <= self.exercise.max_points
+
+    @property
+    def early_submission_bonus_percentage(self):
+        module = self.exercise.course_module
+        bonus_fraction, _ = module.get_early_submission_bonus_tier(self.submission_time)
+        return module.early_submission_bonus * bonus_fraction * 100
+
+    @property
+    def manual_assessment_points(self):
+        if self.service_max_points <= 0:
+            return 0
+        return round(
+            self.exercise.max_points * self.service_points / self.service_max_points
+        )
 
     def scale_grade_to(self, percentage):
         percentage = float(percentage)/100

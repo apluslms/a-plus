@@ -120,6 +120,20 @@
 				</div>
 				<div style="flex-basis: 200px">
 					{% bootstrap_field form.points wrapper_class='mb-0' %}
+					{% if submission.early_submission_bonus_percentage > 0 %}
+					{% with bonus=submission.early_submission_bonus_percentage|floatformat:"-1" %}
+					{% blocktranslate with bonus=bonus asvar bonus_tooltip %}SUBMISSION_EARLY_BONUS_TOOLTIP -- {{ bonus }}{% endblocktranslate %}
+					<span
+						class="bi-info-circle"
+						role="img"
+						tabindex="0"
+						aria-label="{{ bonus_tooltip }}"
+						data-bs-toggle="tooltip"
+						data-bs-placement="bottom"
+						title="{{ bonus_tooltip }}"
+					></span>
+					{% endwith %}
+					{% endif %}
 					{% bootstrap_field form.mark_as_final wrapper_class='mb-0' %}
 				</div>
 				<div class="text-right">

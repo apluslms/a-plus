@@ -202,9 +202,15 @@
 							{% if bonus_info %}
 							<div class="exercise-nav-info">
 								<small>
+									{% if module.bonus_decay_steps == 0 %}
+									{% blocktranslate trimmed with bonus=bonus_info.percentage|floatformat:"1" deadline=bonus_info.end_deadline %}
+										CURRENT_EARLY_SUBMISSION_BONUS_LINEAR -- {{ bonus }}, {{ deadline }}
+									{% endblocktranslate %}
+									{% else %}
 									{% blocktranslate trimmed with bonus=bonus_info.percentage|floatformat:"1" deadline=bonus_info.end_deadline %}
 										CURRENT_EARLY_SUBMISSION_BONUS -- {{ bonus }}, {{ deadline }}
 									{% endblocktranslate %}
+									{% endif %}
 								</small>
 							</div>
 							{% endif %}

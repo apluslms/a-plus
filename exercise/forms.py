@@ -67,7 +67,13 @@ class SubmissionReviewForm(forms.Form):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.exercise = kwargs.pop('exercise')
         help_texts_to_tooltips = kwargs.pop('help_texts_to_tooltips', False)
+        has_early_submission_bonus = kwargs.pop('has_early_submission_bonus', False)
         super().__init__(*args, **kwargs)
+
+        if has_early_submission_bonus:
+            self.fields['points'].help_text = _(
+                'SUBMISSION_REVIEW_POINTS_OVERRIDE_EARLY_BONUS_HELPTEXT'
+            )
 
         # Provide the maximum points and the translated error message for
         # client-side validation in the assessment bar (see assessment.js).

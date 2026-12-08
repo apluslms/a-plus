@@ -10,7 +10,12 @@ from .lti_views import CourseLineItemsViewSet
 from ..tests import CourseTestCase
 
 class LTIScoresAPITest(CourseTestCase):
-    def test_scores_preserve_invalidated_submission_until_revalidation(self) -> None:
+    def test_scores_compare_bonus_adjusted_grade_and_preserve_invalidated_submission(self) -> None:
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.2
+        self.course_module.early_submission_deadline = self.tomorrow
+        self.course_module.save()
+
         service = LTI1p3Service.objects.create(
             menu_label="Test LTI tool",
             url="https://tool.example/exercise",
@@ -25,16 +30,17 @@ class LTIScoresAPITest(CourseTestCase):
             course_module=self.course_module,
             category=self.learning_object_category,
             lti_service=service,
-            max_points=10,
+            max_points=100,
             max_submissions=0,
         )
         submission = Submission.objects.create(
             exercise=exercise,
             status=Submission.STATUS.READY,
-            grade=4,
             feedback="original feedback",
         )
         submission.submitters.add(self.user.userprofile)
+        submission.set_points(50, 100)
+        self.assertEqual(submission.grade, 60)
         submission.set_invalidated()
         submission.save()
 
@@ -42,8 +48,8 @@ class LTIScoresAPITest(CourseTestCase):
         view = CourseLineItemsViewSet.as_view({'post': 'scores'}, permission_classes=[])
         data = {
             'timestamp': timezone.now().isoformat(),
-            'scoreGiven': 8,
-            'scoreMaximum': 10,
+            'scoreGiven': 55,
+            'scoreMaximum': 100,
             'activityProgress': 'Completed',
             'gradingProgress': 'FullyGraded',
             'userId': str(self.user.pk),
@@ -55,7 +61,7 @@ class LTIScoresAPITest(CourseTestCase):
         self.assertEqual(Submission.objects.filter(exercise=exercise).count(), 1)
         submission.refresh_from_db()
         self.assertEqual(submission.status, Submission.STATUS.INVALIDATED)
-        self.assertEqual(submission.grade, 4)
+        self.assertEqual(submission.grade, 60)
         self.assertEqual(submission.feedback, "original feedback")
 
         submission.set_revalidated()
@@ -67,7 +73,20 @@ class LTIScoresAPITest(CourseTestCase):
         self.assertEqual(Submission.objects.filter(exercise=exercise).count(), 1)
         submission.refresh_from_db()
         self.assertEqual(submission.status, Submission.STATUS.READY)
-        self.assertEqual(submission.grade, 8)
+        self.assertEqual(submission.grade, 66)
+
+        data['userId'] = str(self.user1.pk)
+        data['scoreGiven'] = 0
+        request = factory.post('/scores', data, format='json')
+        response = view(request, course_id=self.current_course_instance.pk, id=exercise.pk)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Submission.objects.filter(exercise=exercise).count(), 2)
+        zero_score_submission = Submission.objects.get(
+            exercise=exercise,
+            submitters=self.user1.userprofile,
+        )
+        self.assertEqual(zero_score_submission.grade, 0)
 
 class CourseInstanceAPITest(CourseTestCase):
     # uses the same setUpTestData as for normal tests

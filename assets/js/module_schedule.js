@@ -819,7 +819,7 @@
     // ------------------------------------------------------------------
 
     var COPY_FIELDS = [
-        'readingOpening', 'opening', 'earlyDeadline', 'closing', 'late',
+        'readingOpening', 'opening', 'earlyDeadline', 'closing', 'lateDeadline',
     ];
 
     function installCopyControl() {
@@ -857,7 +857,7 @@
                 opening: schedule.opening_time,
                 earlyDeadline: schedule.early_submission_deadline,
                 closing: schedule.closing_time,
-                late: schedule.late_submission_deadline,
+                lateDeadline: schedule.late_submission_deadline,
             };
             COPY_FIELDS.forEach(function (key) {
                 var input = document.getElementById(IDS[key]);
@@ -923,6 +923,7 @@
             if (input.id === IDS.enabled) {
                 return;
             }
+            input.required = state.enabled;
             var sharedRow = rowSharing(input, document.getElementById(IDS.enabled));
             if (sharedRow) {
                 var col = input.closest('.col');
@@ -934,6 +935,7 @@
             }
         });
         document.querySelectorAll('[data-late-penalty-dependent]').forEach(function (input) {
+            input.required = state.lateAllowed;
             var sharedRow = rowSharing(input, document.getElementById(IDS.lateAllowed));
             if (sharedRow) {
                 var col = input.closest('.col');
@@ -948,7 +950,7 @@
             setRowVisible(input, state.readingEnabled);
         });
         // The decay steps input lives inside its own label and is hidden
-        // while the bonus is disabled.
+        // and disabled while the bonus is disabled.
         var stepsInput = document.getElementById(IDS.decaySteps);
         if (stepsInput) {
             stepsInput.disabled = !state.enabled;

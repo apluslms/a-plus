@@ -3833,6 +3833,10 @@ msgstr ""
 "<em>override</em> grader points!"
 
 #: exercise/forms.py
+msgid "SUBMISSION_REVIEW_POINTS_OVERRIDE_EARLY_BONUS_HELPTEXT"
+msgstr "This will <em>override</em> grader points!"
+
+#: exercise/forms.py
 msgid "LABEL_MARK_AS_FINAL"
 msgstr "Mark as final"
 
@@ -4639,6 +4643,16 @@ msgstr ""
 #, python-format
 msgid "CURRENT_EARLY_SUBMISSION_BONUS -- %(bonus)s, %(deadline)s"
 msgstr "Current early submission bonus: %(bonus)s%% until %(deadline)s."
+
+#: exercise/templates/exercise/exercise_plain.html
+#, python-format
+msgid "CURRENT_EARLY_SUBMISSION_BONUS_LINEAR -- %(bonus)s, %(deadline)s"
+msgstr "The early bonus is currently %(bonus)s%%. It will decay linearly to 0%% by %(deadline)s."
+
+#: exercise/templates/exercise/staff/_assessment_panel.html
+#, python-format
+msgid "SUBMISSION_EARLY_BONUS_TOOLTIP -- %(bonus)s"
+msgstr "This submission has a %(bonus)s%% early submission bonus."
 
 #: exercise/templates/exercise/exercise_plain.html
 #: exercise/templates/exercise/submission.html

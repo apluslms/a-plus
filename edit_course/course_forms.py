@@ -100,7 +100,22 @@ class CourseModuleForm(FieldsetModelForm):
             if self.is_bound
             else self.instance.early_submission_bonus_in_use
         )
-        self.fields['bonus_decay_steps'].required = bonus_enabled
+        late_submissions_allowed_field = self.fields['late_submissions_allowed']
+        late_submissions_allowed = (
+            late_submissions_allowed_field.to_python(
+                self.data.get(self.add_prefix('late_submissions_allowed'))
+            )
+            if self.is_bound
+            else self.instance.late_submissions_allowed
+        )
+        for field_name in (
+            'early_submission_deadline',
+            'early_submission_bonus',
+            'bonus_decay_steps',
+        ):
+            self.fields[field_name].required = bonus_enabled
+        for field_name in ('late_submission_deadline', 'late_submission_penalty'):
+            self.fields[field_name].required = late_submissions_allowed
 
         decay_steps = self.instance.bonus_decay_steps
         if decay_steps == 0:
@@ -174,15 +189,22 @@ class CourseModuleForm(FieldsetModelForm):
             {
                 'id': module.id,
                 'name': force_str(module),
-                'reading_opening_time': module.reading_opening_time,
-                'opening_time': module.opening_time,
+                'reading_opening_time': (
+                    timezone.localtime(module.reading_opening_time)
+                    if module.reading_opening_time is not None else None
+                ),
+                'opening_time': timezone.localtime(module.opening_time),
                 'early_submission_bonus_in_use': module.early_submission_bonus_in_use,
                 'early_submission_bonus': module.early_submission_bonus,
-                'early_submission_deadline': module.early_submission_deadline,
+                'early_submission_deadline': timezone.localtime(
+                    module.early_submission_deadline
+                ),
                 'bonus_decay_steps': module.bonus_decay_steps,
-                'closing_time': module.closing_time,
+                'closing_time': timezone.localtime(module.closing_time),
                 'late_submissions_allowed': module.late_submissions_allowed,
-                'late_submission_deadline': module.late_submission_deadline,
+                'late_submission_deadline': timezone.localtime(
+                    module.late_submission_deadline
+                ),
                 'late_submission_penalty': module.late_submission_penalty,
             }
             for module in self.instance.course_instance.course_modules.exclude(
@@ -233,6 +255,20 @@ class CourseModuleForm(FieldsetModelForm):
         cleaned_data = super().clean()
         if cleaned_data.get('bonus_decay_steps') is None:
             cleaned_data['bonus_decay_steps'] = self.instance.bonus_decay_steps
+        for enabled, field_names in (
+            (
+                cleaned_data.get('early_submission_bonus_in_use'),
+                ('early_submission_deadline', 'early_submission_bonus'),
+            ),
+            (
+                cleaned_data.get('late_submissions_allowed'),
+                ('late_submission_deadline', 'late_submission_penalty'),
+            ),
+        ):
+            if not enabled:
+                for field_name in field_names:
+                    if cleaned_data.get(field_name) is None:
+                        cleaned_data[field_name] = getattr(self.instance, field_name)
         # The reading opening checkbox only controls the visibility of the
         # datetime field; when unchecked, no reading opening time is stored.
         if not cleaned_data.get('reading_opening_in_use'):

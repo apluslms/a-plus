@@ -1042,6 +1042,29 @@ class ExerciseTest(ExerciseTestBase):
         self.assertAlmostEqual(bonus_info["percentage"], 100 * 0.1 * (2 / 3))
         self.assertEqual(bonus_info["end_deadline"], early_deadline + timedelta(hours=6))
 
+    def test_exercise_linear_early_submission_bonus_notice(self):
+        current_time = timezone.now()
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.1
+        self.course_module.bonus_decay_steps = 0
+        self.course_module.early_submission_deadline = current_time - timedelta(hours=1)
+        self.course_module.closing_time = current_time + timedelta(hours=2)
+        self.course_module.save()
+        self.client.force_login(self.user)
+
+        with patch('course.models.timezone.now', return_value=current_time):
+            response = self.client.get(
+                self.static_exercise.get_absolute_url(),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertRegex(
+            response.content.decode(),
+            r"The early bonus is currently 6[,.]7%. It will decay linearly to 0%",
+        )
+        self.assertNotContains(response, "Current early submission bonus:")
+
     def test_exercise_current_bonus_step_hidden_when_full_bonus_is_available(self):
         early_deadline = timezone.now() + timedelta(hours=1)
         self.course_module.early_submission_bonus_in_use = True
@@ -1146,6 +1169,42 @@ class ExerciseTest(ExerciseTestBase):
         self.course_instance.clear_assistants()
         response = self.client.get(list_submissions_url)
         self.assertEqual(response.status_code, 403)
+
+    def test_manual_assessment_uses_original_time_and_excludes_bonus_from_input(self) -> None:
+        deadline = timezone.now() - timedelta(hours=1)
+        original_submission_time = deadline - timedelta(seconds=1)
+        self.course_module.early_submission_bonus_in_use = True
+        self.course_module.early_submission_bonus = 0.2
+        self.course_module.early_submission_deadline = deadline
+        self.course_module.closing_time = deadline + timedelta(days=2)
+        self.course_module.save()
+
+        self.submission.submission_time = original_submission_time
+        self.submission.set_points(100, 100, no_penalties=True)
+        self.submission.set_ready()
+        self.submission.grading_time = deadline + timedelta(seconds=1)
+        self.submission.save()
+        self.assertEqual(self.submission.grade, 120)
+
+        self.client.login(username="staff", password="staffPassword")
+        inspect_submission_url = self.submission.get_url('submission-inspect')
+        response = self.client.get(inspect_submission_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["form"]["points"].value(), 100)
+        self.assertContains(response, "This submission has a 20% early submission bonus.")
+        points_tooltip = response.context["form"].fields["points"].widget.attrs["title"]
+        self.assertEqual(points_tooltip, "This will <em>override</em> grader points!")
+
+        response = self.client.post(inspect_submission_url, {
+            "points": 50,
+            "mark_as_final": False,
+            "assistant_feedback": "",
+            "feedback": "",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.grade, 60)
+        self.assertEqual(self.submission.submission_time, original_submission_time)
 
     def test_post_grading_effects_wait_for_commit(self) -> None:
         for status in (Submission.STATUS.READY, Submission.STATUS.UNOFFICIAL):

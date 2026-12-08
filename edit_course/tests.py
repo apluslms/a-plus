@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 from json import dumps
+from zoneinfo import ZoneInfo
 from django.test import override_settings
+from django.utils import timezone
 from django.utils.translation import override as translation_override
 from course.models import CourseInstance
 from exercise.models import BaseExercise
@@ -41,6 +43,71 @@ class CourseModuleEditTest(CourseTestCase):
 
         self.assertEqual(form.fields['early_submission_bonus'].widget.attrs['step'], '0.01')
         self.assertEqual(form.fields['late_submission_penalty'].widget.attrs['step'], '0.01')
+
+    def test_inactive_schedule_fields_are_optional_and_keep_existing_values(self):
+        self.module.early_submission_bonus_in_use = False
+        self.module.late_submissions_allowed = False
+        preserved_values = {
+            'early_submission_deadline': self.module.early_submission_deadline,
+            'early_submission_bonus': self.module.early_submission_bonus,
+            'late_submission_deadline': self.module.late_submission_deadline,
+            'late_submission_penalty': self.module.late_submission_penalty,
+        }
+
+        form = CourseModuleForm(
+            data={
+                'early_submission_bonus_in_use': '',
+                'late_submissions_allowed': '',
+            },
+            instance=self.module,
+        )
+        for field_name in preserved_values:
+            self.assertFalse(form.fields[field_name].required)
+
+        form.full_clean()
+        for field_name, expected_value in preserved_values.items():
+            with self.subTest(field=field_name):
+                self.assertNotIn(field_name, form.errors)
+                self.assertEqual(form.cleaned_data[field_name], expected_value)
+
+        active_form = CourseModuleForm(
+            data={
+                'early_submission_bonus_in_use': 'on',
+                'late_submissions_allowed': 'on',
+            },
+            instance=self.module,
+        )
+        for field_name in preserved_values:
+            self.assertTrue(active_form.fields[field_name].required)
+
+    def test_other_module_schedule_datetimes_use_current_timezone(self):
+        source = self.module2
+        source_time = datetime(2026, 1, 15, 21, 0, tzinfo=ZoneInfo('UTC'))
+        datetime_fields = (
+            'reading_opening_time',
+            'opening_time',
+            'early_submission_deadline',
+            'closing_time',
+            'late_submission_deadline',
+        )
+        for field_name in datetime_fields:
+            setattr(source, field_name, source_time)
+        source.save()
+
+        with timezone.override(ZoneInfo('Europe/Helsinki')):
+            form = CourseModuleForm(instance=self.module)
+
+        schedule = next(
+            schedule for schedule in form.other_module_schedules
+            if schedule['id'] == source.id
+        )
+        for field_name in datetime_fields:
+            with self.subTest(field=field_name):
+                self.assertEqual(
+                    schedule[field_name].strftime('%Y-%m-%dT%H:%M'),
+                    '2026-01-15T23:00',
+                )
+                self.assertEqual(schedule[field_name].utcoffset(), timedelta(hours=2))
 
     def test_edit_page_includes_early_submission_deadline(self):
         self.client.login(username='testTeacher', password='testPassword')

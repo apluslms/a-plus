@@ -287,7 +287,7 @@ class InspectSubmissionView(SubmissionBaseView, BaseFormView):
 
     def get_initial(self):
         return {
-            "points": self.submission.grade,
+            "points": self.submission.manual_assessment_points,
             "assistant_feedback": self.submission.assistant_feedback,
             "feedback": self.submission.feedback,
             "mark_as_final": self.submission.force_exercise_points,
@@ -297,6 +297,9 @@ class InspectSubmissionView(SubmissionBaseView, BaseFormView):
         kwargs = super().get_form_kwargs()
         kwargs["exercise"] = self.exercise
         kwargs["help_texts_to_tooltips"] = True
+        kwargs["has_early_submission_bonus"] = (
+            self.submission.early_submission_bonus_percentage > 0
+        )
         return kwargs
 
     def get_success_url(self) -> str:
@@ -618,9 +621,9 @@ class CreateSubmissionView(ExerciseMixin, BaseRedirectView):
         sub = Submission.objects.create(exercise=self.exercise)
         sub.submitters.set(form.cleaned_students)
         sub.feedback = form.cleaned_data.get("feedback")
+        sub.submission_time = form.cleaned_data.get("submission_time")
         sub.set_points(form.cleaned_data.get("points"),
             self.exercise.max_points, no_penalties=True)
-        sub.submission_time = form.cleaned_data.get("submission_time")
         sub.grader = self.profile
         sub.grading_time = timezone.now()
         sub.set_ready()

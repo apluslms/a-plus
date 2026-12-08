@@ -3849,6 +3849,10 @@ msgstr ""
 "<em>korvaavat</em> automaattisen arvioinnin tuloksen!"
 
 #: exercise/forms.py
+msgid "SUBMISSION_REVIEW_POINTS_OVERRIDE_EARLY_BONUS_HELPTEXT"
+msgstr "Tämä <em>korvaa</em> automaattisen arvioinnin tuloksen!"
+
+#: exercise/forms.py
 msgid "LABEL_MARK_AS_FINAL"
 msgstr "Merkitse lopulliseksi"
 
@@ -4654,6 +4658,16 @@ msgid "CURRENT_EARLY_SUBMISSION_BONUS -- %(bonus)s, %(deadline)s"
 msgstr ""
 "Tällä hetkellä aikaisen palautuksen bonus on %(bonus)s%%, ja se on voimassa "
 "määräaikaan %(deadline)s asti."
+
+#: exercise/templates/exercise/exercise_plain.html
+#, python-format
+msgid "CURRENT_EARLY_SUBMISSION_BONUS_LINEAR -- %(bonus)s, %(deadline)s"
+msgstr "Aikaisen palautuksen bonus on tällä hetkellä %(bonus)s%%. Se pienenee lineaarisesti 0%%:iin %(deadline)s mennessä."
+
+#: exercise/templates/exercise/staff/_assessment_panel.html
+#, python-format
+msgid "SUBMISSION_EARLY_BONUS_TOOLTIP -- %(bonus)s"
+msgstr "Tässä palautuksessa on %(bonus)s%% aikaisen palautuksen bonus."
 
 #: exercise/templates/exercise/exercise_plain.html
 #: exercise/templates/exercise/submission.html

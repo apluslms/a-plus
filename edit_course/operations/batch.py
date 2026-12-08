@@ -73,9 +73,9 @@ def create_submissions(instance, admin_profile, json_text):
             sub = Submission.objects.create(exercise=form.exercise)
             sub.submitters.set(form.cleaned_students)
             sub.feedback = form.cleaned_data.get("feedback")
+            sub.submission_time = form.cleaned_data.get("submission_time")
             sub.set_points(form.cleaned_data.get("points"),
                 sub.exercise.max_points, no_penalties=True)
-            sub.submission_time = form.cleaned_data.get("submission_time")
             sub.grading_time = timezone.now()
             sub.grader = form.cleaned_data.get("grader") or admin_profile
             sub.set_ready()

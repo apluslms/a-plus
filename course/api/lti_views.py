@@ -70,22 +70,23 @@ class CourseLineItemsViewSet(viewsets.ReadOnlyModelViewSet, OAuth2ScopeChecker):
 
         logger.info("Received LTI 1.3 'scores' request for exercise %s, user %s", str(exercise), str(user))
         sub = Submission.objects.filter(exercise=exercise, submitters=user.userprofile)
+        previous_grade = None
         if sub.exists():
             # When points come from LTI, we assume there is only one submission per exercise per user,
-            # that can be updated if LTI delivers larger points than previously.
-            # If points are not larger than previously, we will just ignore the message.
+            # that can be updated if LTI delivers a higher adjusted grade than previously.
+            # If the adjusted grade is not higher, we will just ignore the message.
             # Some LTI tools seem to send scores updates quite frequently.
             sub = sub.first()
             if sub.status == Submission.STATUS.INVALIDATED:
                 return Response({}, status=200)
-            adjusted = (1.0 * exercise.max_points * data.get('scoreGiven') / data.get('scoreMaximum'))
-            if sub.grade >= adjusted:
-                return Response({}, status=200)
+            previous_grade = sub.grade
         else:
             sub = Submission.objects.create(exercise=exercise)
             sub.submitters.set([user.userprofile])
 
         sub.set_points(data.get('scoreGiven'), data.get('scoreMaximum'))
+        if previous_grade is not None and sub.grade <= previous_grade:
+            return Response({}, status=200)
         if data.get('gradingProgress') == 'FullyGraded':
             sub.set_ready()
         sub.grading_time = data.get('timestamp')
