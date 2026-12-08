@@ -263,9 +263,9 @@ class ExerciseSubmissionsViewSet(NestedViewSetMixin,
         sub.feedback = form.cleaned_data.get("feedback")
         sub.assistant_feedback = form.cleaned_data.get("assistant_feedback")
         sub.grading_data = form.cleaned_data.get("grading_data")
+        sub.submission_time = form.cleaned_data.get("submission_time")
         sub.set_points(form.cleaned_data.get("points"),
                         self.exercise.max_points, no_penalties=True)
-        sub.submission_time = form.cleaned_data.get("submission_time")
         sub.grader = submitter
         sub.grading_time = timezone.now()
         sub.set_ready()
