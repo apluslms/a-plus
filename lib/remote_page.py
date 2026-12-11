@@ -210,8 +210,12 @@ class RemotePage:
     def body(self) -> Optional[Tag]:
         return self.soup.body if self.soup else None
 
-    def fix_relative_urls(self, is_multilingual_course):
+    def fix_relative_urls(self, course_languages):
         url = self.base_address()
+        chapter_suffix = None
+        if len(course_languages) > 1:
+            codes = '|'.join(map(re.escape, course_languages))
+            chapter_suffix = re.compile(rf'(?:_(?:{codes}))?/?(?P<anchor>#.+)?$', re.IGNORECASE)
         for tag,attr in [
             ("img","src"),
             ("script","src"),
@@ -221,18 +225,16 @@ class RemotePage:
             ("video","poster"),
             ("source","src"),
         ]:
-            self._fix_relative_urls(url, tag, attr, is_multilingual_course)
+            self._fix_relative_urls(url, tag, attr, chapter_suffix)
 
     # pylint: disable-next=too-many-locals too-many-branches
-    def _fix_relative_urls(self, url, tag_name, attr_name, is_multilingual_course):
+    def _fix_relative_urls(self, url, tag_name, attr_name, chapter_suffix):
         # Starts with "#", "//" or "https:".
         test = re.compile(r'^(#|//|\w+:)', re.IGNORECASE)
         # Ends with filename extension ".html" and possibly "#anchor".
         chapter = re.compile(r'.*\.html(#.+)?$', re.IGNORECASE)
         # Starts with at least one "../".
         start_dotdot_path = re.compile(r"^(../)+")
-        # May end with the language suffix _en or _en/#anchor or _en#anchor.
-        lang_suffix = re.compile(r'(?P<lang>_[a-z]{2})?(?P<slash>/)?(?P<anchor>#.+)?$')
         # Detect certain A+ exercise info URLs so that they are not broken by
         # the transformations: "../../module1/chapter/module1_chapter_exercise/info/model/".
         # URLs /plain, /info, /info/model, /info/template.
@@ -280,6 +282,10 @@ class RemotePage:
                 # (A+ URLs do not have the same "subdirectories" as
                 # the real subdirectories in the course git repo.)
                 new_val = '../../' + start_dotdot_path.sub("", without_html_suffix)
+                suffix = ''
+                if chapter_suffix and (match := chapter_suffix.search(new_val)):
+                    new_val = new_val[:match.start()]
+                    suffix = '/' + (match.group('anchor') or '')
 
                 split_path = new_val.split('/')
                 if len(split_path) > 4 and not exercise_info.search(new_val):
@@ -292,16 +298,7 @@ class RemotePage:
                     chapter_key = '_'.join(split_path[3:])
                     new_val = '/'.join(split_path[:3]) + '/' + chapter_key
 
-                # Remove lang suffix in chapter2_en#anchor without modifying the #anchor.
-                # Add slash / to the end before the #anchor.
-                m = lang_suffix.search(new_val)
-                if m and is_multilingual_course:
-                    anchor = m.group('anchor')
-                    if anchor is None:
-                        anchor = ''
-                    new_val = new_val[:m.start()] + '/' + anchor
-
-                element[attr_name] = new_val
+                element[attr_name] = new_val + suffix
 
             elif value and not test.match(value):
 

@@ -78,6 +78,7 @@
 	<link rel="stylesheet" href="{% static 'django_colortag.css' %}" />
 	<script src="{% static 'js/polyfill-find.js' %}"></script>
 	<script src="{% static 'js/aplus.js' %}"></script>
+	<script src="{% static 'js/language.js' %}" defer></script>
 	<script src="{% static 'js/color-mode.js' %}"></script>
 	{{ form.media.js }}
 
@@ -110,6 +111,11 @@
 
 <body
 	class="{% if profile %}{% if is_external_student %}external-student{% else %}internal-student{% endif %}{% endif %} lang-{{ request.LANGUAGE_CODE }}"
+	data-language-switch-confirm="{% translate 'LANGUAGE_SWITCH_UNSAVED_CHANGES' %}"
+	{% if query_language %}
+	data-course-language-scope="{{ instance.get_absolute_url }}"
+	{% if lti_course_language_scope %}data-lti-course-language-scope="{{ lti_course_language_scope }}"{% endif %}
+	{% endif %}
 	data-view-tag="{% block view_tag %}{% endblock %}">
 	<a href="#content" class="skip-link">{% translate "SKIP_MAIN_NAVIGATION" %}</a>
 	<div class="page-wrap">
@@ -118,8 +124,8 @@
 			<nav class="navbar-header topbar navbar fixed-top" aria-label="{% translate 'MAIN' %}">
 				<div class="container-fluid flex-nowrap py-1">
 					<div class="d-flex align-items-center ps-2">
-						<a class="navbar-brand btn btn-link py-1" href="{% url 'home' %}">{% brand_name %}</a>
-						<span class="navbar-brand d-none d-md-flex lh-sm" style="font-size: 0.85em">{{ APLUS_VERSION }}</span>
+						<a class="navbar-brand btn btn-link py-1 me-md-2 me-0" href="{% url 'home' %}">{% brand_name %}</a>
+						<span class="navbar-brand d-none d-md-flex lh-sm me-0" style="font-size: 0.85em">{{ APLUS_VERSION }}</span>
 						<ul class="navbar-nav navbar-dropdown">
 							<li role="presentation" class="dropdown">
 								<a href="#" class="btn btn-link py-2 px-2 px-lg-2 dropdown-toggle" data-bs-toggle="dropdown" role="button"
@@ -137,7 +143,7 @@
 							</li>
 						</ul>
 					</div>
-					<div class="d-flex gap-2">
+					<div class="d-flex">
 						<ul class="navbar-nav navbar-dropdown user-menu flex-row align-items-center">
 							<li class="nav-item dropdown">
 								<a href="#" class="btn btn-link py-2 px-2 px-lg-2 dropdown-toggle d-flex align-items-center gap-1" id="bd-theme" type="button" aria-expanded="false"
@@ -169,21 +175,7 @@
 									</li>
 								</ul>
 							</li>
-							{% if show_language_toggle %}
-							<li class="nav-item">
-								{% if request.LANGUAGE_CODE == 'fi' %}
-								<a class="btn btn-link py-2 px-2 px-lg-2 d-flex align-items-center gap-1" href="?hl=en" role="button" aria-label="{% translate 'CHANGE_LANGUAGE_TO_ENGLISH' %}" hreflang="en" onclick="changeLanguage('en'); return false;">
-									<i class="bi bi-translate" alt=""></i>
-									<span>EN</span>
-								</a>
-								{% else %}
-								<a class="btn btn-link py-2 px-2 px-lg-2 d-flex align-items-center gap-1" href="?hl=fi" role="button" aria-label="{% translate 'CHANGE_LANGUAGE_TO_FINNISH' %}" hreflang="fi" onclick="changeLanguage('fi'); return false;">
-									<i class="bi bi-translate" alt=""></i>
-									<span>FI</span>
-								</a>
-								{% endif %}
-							</li>
-							{% endif %}
+							<li class="nav-item">{% include "_language_menu.html" %}</li>
 							{% if user.is_authenticated %}
 							{% group_select %}
 							{% notification_menu %}
@@ -197,7 +189,7 @@
 									<li role="presentation">
 										<a class="dropdown-item" href="{% url 'profile' %}">{% translate "PROFILE" %}</a>
 									</li>
-									<hr>
+									<hr class="dropdown-divider">
 									<li role="presentation">
 										<form method="post" action="{% url 'logout' %}">
 											{% csrf_token %}
@@ -253,7 +245,7 @@
 						<li class="nav-item"><a class="nav-link" href="{% url 'cookie_notice' %}">{% translate "COOKIE_NOTICE" %}</a></li>
 						<li class="nav-item"><a class="nav-link" href="{% url 'accessibility_statement' %}">{% translate "ACCESSIBILITY_STATEMENT" %}</a></li>
 						<li class="nav-item"><a class="nav-link" href="{% url 'support_channels' %}">{% translate "SUPPORT" %}</a></li>
-						<li class="nav-item"><a class="nav-link" href="https://link.webropol.com/s/aplus-feedback" target="_blank">{% translate "FEEDBACK" %}</a></li>
+						<li class="nav-item"><a class="nav-link d-inline-flex align-items-center" href="https://link.webropol.com/s/aplus-feedback" target="_blank">{% translate "FEEDBACK" %}</a></li>
 						<li class="nav-item ms-2"><span class="navbar-text">{% brand_name %} {{ APLUS_VERSION }}</span></li>
 					</ul>
 				</div>

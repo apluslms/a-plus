@@ -1,21 +1,48 @@
 from time import time
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from django.core.cache import cache
 from django.test import SimpleTestCase, TestCase
 from django.utils.translation import override
 
+from lib.language import ContentLanguage
 from lib.remote_page import RemotePageNotModified
 from .async_views import _post_async_submission
-from .cache.exercise import ExerciseCache
+from .cache.exercise import ExerciseCache, invalidate_instance
+from .exercise_models import invalidate_exercise
 from .models import Submission
 from .protocol.aplus import load_feedback_page
+from .protocol.exercise_page import ExercisePage
 from .views import ExerciseView
 
 
 class ExerciseCacheVersionTest(SimpleTestCase):
     def tearDown(self):
         cache.clear()
+
+    def test_invalidate_exercise_includes_course_only_language(self):
+        exercise = Mock()
+        exercise.course_instance.languages = ['de']
+
+        with self.settings(LANGUAGES=[('en', 'English')]), patch.object(ExerciseCache, 'invalidate') as invalidate:
+            invalidate_exercise(None, exercise)
+
+        self.assertCountEqual(invalidate.call_args_list, [
+            call(exercise, modifiers=['de']),
+            call(exercise, modifiers=['en']),
+        ])
+
+    def test_invalidate_instance_includes_course_only_language(self):
+        instance = Mock(languages=['de'])
+        module = Mock()
+        exercise = Mock()
+        instance.course_modules.all.return_value = [module]
+        module.learning_objects.all.return_value = [exercise]
+
+        with patch.object(ExerciseCache, 'invalidate') as invalidate:
+            invalidate_instance(instance)
+
+        invalidate.assert_called_once_with(exercise, modifiers=['de'])
 
     def test_versionless_cache_entry_forces_full_response(self):
         exercise = Mock()
@@ -290,6 +317,7 @@ class SubmissionCompatibilityTest(SimpleTestCase):
     def setUp(self):
         self.view = ExerciseView()
         self.view.exercise = Mock()
+        self.view.instance = Mock(languages=['en', 'fi', 'de'])
         self.view.post_url_name = "exercise"
         self.request = Mock()
         self.students = []
@@ -319,6 +347,40 @@ class SubmissionCompatibilityTest(SimpleTestCase):
         )
 
         self.assertFalse(compatible)
+
+    @override('en')
+    def test_interface_language_does_not_change_submission_compatibility(self):
+        ContentLanguage().code = 'de'
+        self.addCleanup(ContentLanguage.deactivate)
+        submission = Mock(lang='de', meta_data={})
+
+        self.assertTrue(self.view._submission_is_compatible(self.request, self.students, submission))
+
+    @override('en')
+    def test_questionnaire_uses_new_form_when_legacy_language_is_unknown(self):
+        self.view.profile = Mock()
+        self.request.GET = {'submission': 'true'}
+        queryset = self.view.exercise.get_submissions_for_student.return_value
+        queryset.exclude_invalidated.return_value.order_by.return_value.first.return_value = Submission(
+            feedback='<p>Stored feedback</p>',
+        )
+        self.view._load_default_page = Mock()
+
+        self.assertIs(self.view.get_page(self.request, self.students), self.view._load_default_page.return_value)
+
+    def test_legacy_questionnaire_recovers_language_from_submitted_form(self):
+        submission = Submission(meta_data={}, submission_data=[['__grader_lang', 'fi']])
+
+        self.assertEqual(submission.lang, 'fi')
+
+    def test_repopulating_questionnaire_keeps_the_new_form_language(self):
+        page = ExercisePage(Mock())
+        page.content = '<form><input name="__grader_lang" value="en"><input name="answer"></form>'
+
+        page.populate_form(field_values={'__grader_lang': ['fi'], 'answer': ['saved']})
+
+        self.assertIn('name="__grader_lang" value="en"', page.content)
+        self.assertIn('name="answer" value="saved"', page.content)
 
     @override("en")
     def test_version_change_is_incompatible(self):

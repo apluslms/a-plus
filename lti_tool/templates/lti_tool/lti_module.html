@@ -6,7 +6,7 @@
 {% block title %}{{ current.name|parse_localization }} | {{ block.super }}{% endblock %}
 
 {% block siblings %}{% endblock %}
-{% block header %}{% endblock %}
+{% block header %}{% include "lti_tool/_language_header.html" %}{% endblock %}
 {% block footer %}{% endblock %}
 {% block breadcrumb %}{% endblock %}
 {% block course_sidebar %}{% endblock %}
@@ -37,9 +37,9 @@
 	</p>
 
 	{% if module.introduction %}
-	<p>
-		{{ module.introduction|safe }}
-	</p>
+	<div lang="{{ course_language }}">
+		{{ module.introduction|parse_localization|safe }}
+	</div>
 	{% endif %}
 
 	{% include "exercise/_children.html" with children=children accessible=True exercise_accessible=current|exercises_submittable:now %}

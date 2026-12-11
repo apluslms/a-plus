@@ -32,11 +32,11 @@
 	<div class="alert alert-success">
 		{% translate "SUBMISSION_ACCEPTED_FOR_GRADING" %}
 	</div>
-	<div class="exercise">
+	<div class="exercise" lang="{{ submission_page.content_language|default:course_language }}">
 		{{ submission_page.content|safe }}
 	</div>
 	{% elif submission.feedback and submission.feedback.strip %}
-	<div id="exercise">
+	<div id="exercise" lang="{{ submission.lang|default:course_language }}">
 		{{ submission.feedback|safe }}
 	</div>
 	{% elif submission.status == "waiting" %}

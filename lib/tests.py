@@ -1,9 +1,11 @@
 from typing import Optional
+from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.test import SimpleTestCase, TestCase
 from django.http import HttpResponse
 
+from .remote_page import RemotePage
 from .request_globals import RequestGlobal
 from .widgets import EmailUserSelect
 
@@ -71,6 +73,23 @@ class RequestGlobalTest(SimpleTestCase):
     def test_init_called(self):
         obj = TestGlobal()
         self.assertEqual(obj.test, "test")
+
+
+class RemotePageTest(SimpleTestCase):
+    @patch('lib.remote_page.request_for_response')
+    def test_chapter_links_strip_configured_locale_suffixes(self, request_for_response):
+        request_for_response.return_value.text = (
+            '<a data-aplus-chapter href="../module/subdir/chapter_zh-Hans.html#part">Chinese</a>'
+            '<a data-aplus-chapter href="../module/chapter_en/#part">English</a>'
+            '<a data-aplus-chapter href="../module/chapter_qa.html">Other</a>'
+        )
+        page = RemotePage('https://grader.example/chapter')
+
+        page.fix_relative_urls(['en', 'zh-hans'])
+
+        self.assertEqual([link['href'] for link in page.soup.find_all('a')], [
+            '../../module/subdir_chapter/#part', '../../module/chapter/#part', '../../module/chapter_qa/',
+        ])
 
 
 class EmailUserSelectTest(TestCase):

@@ -15,6 +15,10 @@ article {
 	float: left;
 }
 
+.course-language-notice {
+	width: min(var(--bs-popover-max-width), calc(100vw - 1rem));
+}
+
 .topbar {
 	background-color: $aplus-brand-primary;
 	border-bottom: none;
@@ -34,6 +38,7 @@ article {
 	.navbar-brand,
 	.navbar-dropdown > a,
 	.navbar-toggler,
+	#language-menu-toggle,
 	.navbar-nav > li > a,
 	.navbar-nav > .active > a,
 	.navbar-nav > .active > a:hover {
@@ -49,7 +54,7 @@ article {
 		}
 	}
 
-	.navbar-brand, .navbar-dropdown > li.dropdown > a.dropdown-toggle {
+	.navbar-brand, .navbar-dropdown > li.dropdown > a.dropdown-toggle, #language-menu-toggle {
 		padding-top: $navbar-padding-vertical;
 		padding-bottom: $navbar-padding-vertical;
 		padding-left: 0.75rem;
@@ -64,6 +69,7 @@ article {
 	a.navbar-brand:hover,
 	a.navbar-dropdown > a:hover,
 	.navbar-toggler:hover,
+	#language-menu-toggle:hover,
 	.navbar-nav > li > a:hover,
 	.navbar-nav > .open > a,
 	.navbar-nav > .open > a:focus,
@@ -90,6 +96,12 @@ article {
 			overflow: hidden;
 			text-overflow: ellipsis;
 			display: block;
+		}
+	}
+
+	@include media-breakpoint-down(md) {
+		.language-menu {
+			position: static;
 		}
 	}
 }

@@ -1,11 +1,12 @@
 const Polyglot = require('node-polyglot')
 
 const defaultLang = 'en'
-const lang = $( 'html' ).attr('lang').slice(0, 2) || defaultLang
+const lang = ($( 'html' ).attr('lang') || defaultLang).toLowerCase()
+const baseLang = lang.split('-', 1)[0]
 
 // Give a warning if locale is not english. Return the transformed phrase
 function onMissingKey(key, opts, locale) {
-  if (locale !== defaultLang) {
+  if (baseLang !== defaultLang) {
     console.warn('Missing translation for key: "' + key + '"')
   }
   return Polyglot.transformPhrase(key, opts, locale)
@@ -73,8 +74,18 @@ function djangoToPolyglot(data) {
 function on_ready() {
   // Load the translation files from the URLs specified in the link tags which
   // have a data-translation attribute and hreflang matching the current language.
-  const translationFiles = $( `link[data-translation][hreflang=${lang}]` )
-    .map((i, e) => $( e ).attr('href'))
+  const bundles = new Map()
+  $( 'link[data-translation][hreflang][href]' ).each((_index, link) => {
+    const locale = link.hreflang.toLowerCase()
+    if (locale !== lang && locale !== baseLang) return
+    const url = new URL(link.href)
+    const suffix = `.${locale}.json`
+    const bundle = link.dataset.translationBundle || (url.pathname.toLowerCase().endsWith(suffix)
+      ? url.origin + url.pathname.slice(0, -suffix.length)
+      : url.href)
+    if (!bundles.has(bundle) || locale === lang) bundles.set(bundle, url.href)
+  })
+  const translationFiles = Array.from(bundles.values())
 
   const readyEvent = 'aplus:translation-ready'
   if (translationFiles.length === 0) {
@@ -82,7 +93,7 @@ function on_ready() {
   }
 
   let filesLoaded = 0;
-  translationFiles.each((i, path) => {
+  translationFiles.forEach(path => {
     $.ajax(path, { dataType: 'json' }).done(
       (data) => {
         polyglot.extend(djangoToPolyglot(data))

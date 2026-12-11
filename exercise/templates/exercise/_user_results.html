@@ -149,7 +149,9 @@
 			{% endif %}
 		</div>
 
-		{{ module.introduction|safe }}
+		{% if module.introduction %}
+		<div lang="{{ course_language }}">{{ module.introduction|parse_localization|safe }}</div>
+		{% endif %}
 		{% if student %}
 			{% adddeviationsbutton instance module submitters=student %}
 		{% endif %}
@@ -173,6 +175,12 @@
 					{% endif %}
 				</tr>
 				{% for entry in module.flatted %}
+				{% if entry.is_listed and not entry.submittable and not entry.is_empty %}
+				{% exercise_entry_accessible entry accessible exercise_accessible as reminder_accessible %}
+				{% if reminder_accessible %}
+				<template data-reminder-url="{{ entry.link }}" data-reminder-title="{{ entry.name|parse_localization }}"></template>
+				{% endif %}
+				{% endif %}
 
 				{% if entry.submittable and entry.is_visible or entry.submittable and is_teacher %}
 				<tr data-category="{{ entry.category_id }}">

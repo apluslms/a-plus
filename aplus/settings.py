@@ -390,7 +390,6 @@ LANGUAGE_CODE = 'en-gb'
 LANGUAGES = [
     ('en', 'English'),
     ('fi', 'Finnish'),
-    ('sv', 'Swedish'),
 ]
 TIME_ZONE = 'Europe/Helsinki'
 USE_I18N = True

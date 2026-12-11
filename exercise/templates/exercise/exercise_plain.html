@@ -3,7 +3,7 @@
 {% load course %}
 {% load exercise %}
 <!DOCTYPE html>
-<html>
+<html lang="{{ request.LANGUAGE_CODE }}">
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1">
@@ -211,7 +211,7 @@
 					{% include "exercise/_submit_progress.html" %}
 					<div>
 						{% if page.content.strip %}
-							{{ page.content|safe }}
+							<div lang="{{ page.content_language|default:course_language }}">{{ page.content|safe }}</div>
 						{% elif submission and submission.status == "waiting" %}
 							<div class="alert alert-info">
 								{% translate "SUBMISSION_ACCEPTED_FOR_GRADING" %}

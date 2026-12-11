@@ -1,7 +1,6 @@
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 from django.utils import timezone
-from aplus import settings
 
 from course.models import CourseInstance
 from lib.models import UrlMixin
@@ -25,7 +24,7 @@ class News(models.Model, UrlMixin):
     language = models.CharField(
         verbose_name=_('LANGUAGE'),
         max_length=30,
-        choices=([('-', 'All')] + settings.LANGUAGES), default='-',
+        default='-',
     )
     title = models.CharField(
         verbose_name=_('LABEL_TITLE'),

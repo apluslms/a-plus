@@ -1,7 +1,6 @@
 import datetime
 import icalendar
 from collections import defaultdict
-from urllib.parse import unquote
 from typing import Any
 
 from django.conf import settings
@@ -11,18 +10,17 @@ from django.db.models import Q, prefetch_related_objects
 from django.http import Http404
 from django.http.response import HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
-from django.urls import reverse, translate_url
+from django.urls import reverse
 from django.utils import html, timezone
-from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.text import format_lazy
-from django.utils.translation import check_for_language
 from django.utils.translation import gettext_lazy as _
 
 from authorization.permissions import ACCESS
 from exercise.cache.hierarchy import NoSuchContent
 from exercise.models import LearningObject
 from exercise.submission_models import Submission, SubmissionTagging
-from lib.helpers import settings_text, remove_query_param_from_url, is_ajax
+from lib.helpers import settings_text, is_ajax
+from lib.language import course_language_session_key, course_language_variant, language_redirect
 from lib.viewbase import BaseTemplateView, BaseRedirectMixin, BaseFormView, BaseView, BaseRedirectView
 from userprofile.viewbase import UserProfileView
 from .forms import GroupsForm, GroupSelectForm
@@ -235,10 +233,10 @@ class Enroll(EnrollableViewMixin, BaseRedirectMixin, BaseTemplateView):
         exercise = LearningObject.objects.find_enrollment_exercise(
             self.instance, self.profile.is_external)
         if exercise:
-            self.instance.enroll_student(self.request.user, from_sis=False, use_pending=True)
+            self.enroll_student(use_pending=True)
             return self.redirect(exercise.get_absolute_url())
 
-        self.instance.enroll_student(self.request.user)
+        self.enroll_student()
         return self.redirect(self.instance.get_absolute_url())
 
 
@@ -361,45 +359,22 @@ class GroupSelect(CourseInstanceMixin, BaseFormView):
 class LanguageView(CourseInstanceMixin, BaseView):
 
     def post(self, request, *args, **kwargs):
-        LANGUAGE_PARAMETER = 'language'
-        # pylint: disable-next=redefined-builtin
-        next = remove_query_param_from_url(request.POST.get('next', request.GET.get('next')), 'hl')
-        if ((next or not is_ajax(request)) and
-                not url_has_allowed_host_and_scheme(url=next,
-                                allowed_hosts={request.get_host()},
-                                require_https=request.is_secure())):
-            next = remove_query_param_from_url(request.headers.get('referer'), 'hl')
-            next = next and unquote(next)  # HTTP_REFERER may be encoded.
-            if not url_has_allowed_host_and_scheme(url=next,
-                                allowed_hosts={request.get_host()},
-                                require_https=request.is_secure()):
-                next = '/'
-        response = HttpResponseRedirect(next) if next else HttpResponse(status=204)
-        if request.method == 'POST':
-            lang_code = request.POST.get(LANGUAGE_PARAMETER)
-            if lang_code and check_for_language(lang_code):
-                if next:
-                    next_trans = translate_url(next, lang_code)
-                    if next_trans != next:
-                        response = HttpResponseRedirect(next_trans)
-                if request.user.is_authenticated:
-                    enrollment = self.user_course_data
-                    if enrollment:
-                        enrollment.language = lang_code
-                        enrollment.save()
-                    else:
-                        userprofile = request.user.userprofile
-                        userprofile.language = lang_code
-                        userprofile.save()
-                else:
-                    response.set_cookie(
-                        settings.LANGUAGE_COOKIE_NAME, lang_code,
-                        max_age=settings.LANGUAGE_COOKIE_AGE,
-                        path=settings.LANGUAGE_COOKIE_PATH,
-                        domain=settings.LANGUAGE_COOKIE_DOMAIN,
-                    )
-                request.REQUEST_LANG = lang_code
-        return response
+        selection = request.POST.get('language')
+        language = course_language_variant(self.course_languages, selection) if selection != '' else ''
+        if language is None:
+            return HttpResponse(status=400)
+
+        enrollment = self.user_course_data
+        session_key = course_language_session_key(self.instance.pk)
+        if enrollment:
+            enrollment.language = language
+            enrollment.save(update_fields=['language'])
+            request.session.pop(session_key, None)
+        elif language:
+            request.session[session_key] = language
+        else:
+            request.session.pop(session_key, None)
+        return language_redirect(request)
 
 
 class AllSubmissionsView(CourseInstanceBaseView):

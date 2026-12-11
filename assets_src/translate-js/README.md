@@ -57,6 +57,11 @@ format.
 etc.
 ```
 
+For each bundle, the loader prefers the exact locale and otherwise uses the base
+language. Catalogs with the same path apart from the `.<locale>.json` suffix are
+variants of one bundle. For other URLs, set `data-translation-bundle="foo"` in
+addition to `data-translation` on all variants of that bundle.
+
 The HTML must also have a valid lang attribute, e.g.
 ```
 <html lang="fi">

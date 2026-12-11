@@ -220,6 +220,46 @@ If you have added new strings with new string keys, make sure that the keys are 
 
 The final step can also be used to ensure that the translations work, when the code is run in a container and mounted to `/srv/`.
 
+### Updating JavaScript translations
+
+For new interface text, prefer translating it in the Django template and passing
+it to JavaScript in a `data-*` attribute or via `json_script`. This uses the same
+catalog as the rest of the interface.
+
+For code that uses the [JavaScript translation helper](../assets_src/translate-js/README.md):
+
+1. Use `_('English source text')` in JavaScript. Keep the same source text as the
+   key in the relevant JSON file in [assets/js-translations](../assets/js-translations).
+   Keep any `%{name}` placeholders in the translated value.
+2. Put shared strings in `utils.fi.json` and page-specific strings in the file
+   for that feature. The base template loads shared strings and only includes
+   `teacher.fi.json` for teachers. Other features include their files in the
+   `js-translations` block using `data-translation` and the matching `hreflang`.
+   Keep these catalogs separate so pages do not load translations they don't use.
+3. Check the page in English and Finnish. Usage that depends on the loaded
+   catalog should wait for `aplus:translation-ready`. JSON edits do not require
+   rebuilding the JavaScript helper. Re-run `collectstatic` when serving
+   collected assets rather than through `runserver`.
+
+### Adding an interface language
+
+The **A+ interface** setting is independent of the **Course content** setting.
+The interface uses the saved account preference, or a language cookie and
+browser preference when none is saved. Course content uses the course choice,
+or the interface language when that language is offered by the course. If it
+isn't offered, the course uses its first language. A course URL with `?hl=fi`
+previews Finnish content if offered without changing either preference.
+
+To offer another interface language, add its Django language code to
+`LANGUAGES` in `local_settings.py`, supply and compile its Django catalog, and
+provide the matching JavaScript translations. For example, Simplified Chinese
+uses `zh-hans` in `LANGUAGES` and `locale/zh_Hans/LC_MESSAGES/django.po`.
+Initialize the catalog with `python3 manage.py makemessages -l zh_Hans`, then
+translate the entries before running `python3 manage.py compilemessages`.
+Set `LANGUAGE_CODE` to that code only when the catalog is ready to be the site
+default. A+ does not ship a Simplified Chinese catalog; adding the code alone
+does not translate the interface or course material.
+
 ## Enabling/disabling JWT permission checks
 
 JWT permission checks are disabled when aplus-auth's `DISABLE_LOGIN_CHECKS`

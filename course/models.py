@@ -22,6 +22,7 @@ from django.dispatch import receiver
 from django.utils import timezone
 from django.utils.functional import cached_property
 from django.utils.text import format_lazy
+from django.utils.translation import check_for_language
 from django.utils.translation import gettext_lazy as _
 from django_colortag.models import ColorTag
 from requests.exceptions import HTTPError
@@ -212,7 +213,7 @@ class Enrollment(models.Model):
     )
     language = models.CharField(
         verbose_name=_('LABEL_LANGUAGE'),
-        max_length=5,
+        max_length=30,
         blank=True,
         default="",
     )
@@ -848,11 +849,11 @@ class CourseInstance(CourseInstanceProto, models.Model):
             raise ValidationError(errors)
 
     def is_valid_language(self, lang):
-        return lang == "" or lang in [key for key,name in settings.LANGUAGES]
+        return lang == "" or isinstance(lang, str) and len(lang) <= 30 and check_for_language(lang)
 
     @property
     def languages(self):
-        return self.language.strip('|').split('|')
+        return list(dict.fromkeys(filter(None, self.language.split('|'))))
 
     @property
     def default_language(self):
@@ -989,7 +990,7 @@ class CourseInstance(CourseInstanceProto, models.Model):
             return True
         return False
 
-    def enroll_student(self, user, from_sis=False, use_pending=False):
+    def enroll_student(self, user, from_sis=False, use_pending=False, *, language=''):
         # Return value False indicates whether that the user was already enrolled.
         if use_pending:
             status = Enrollment.ENROLLMENT_STATUS.PENDING
@@ -1020,6 +1021,7 @@ class CourseInstance(CourseInstanceProto, models.Model):
                 enrollment.role = Enrollment.ENROLLMENT_ROLE.STUDENT
                 enrollment.status = status
                 enrollment.from_sis = from_sis
+                enrollment.language = enrollment.language or language
                 enrollment.save()
                 return True
             except Enrollment.DoesNotExist:
@@ -1029,6 +1031,7 @@ class CourseInstance(CourseInstanceProto, models.Model):
                     role=Enrollment.ENROLLMENT_ROLE.STUDENT,
                     status=status,
                     from_sis=from_sis,
+                    language=language,
                 )
                 return True
         return False

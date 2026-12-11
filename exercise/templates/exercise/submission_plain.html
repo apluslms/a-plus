@@ -3,12 +3,12 @@
 {% load course %}
 {% load exercise %}
 <!DOCTYPE html>
-<html>
+<html lang="{{ request.LANGUAGE_CODE }}">
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1">
 
-		<title>{{ exercise }}</title>
+		<title>{{ exercise|parse_localization }}</title>
 
 		<script src="https://code.jquery.com/jquery-3.7.0.min.js"
 				integrity="sha256-2Pmvv0kuTBOenSvLm6bvfBSSHrUJ+3A7x6P5Ebd07/g="
@@ -102,7 +102,7 @@
 			{% endblocktranslate %}
 		</div>
 		{% endif %}
-	
+
 		{% if feedback_revealed and submission.assistant_feedback %}
 		<h4>{% translate "ASSISTANT_FEEDBACK" %}</h4>
 		<blockquote>{{ submission.assistant_feedback|safe }}</blockquote>
@@ -113,11 +113,11 @@
 		<div class="alert alert-success">
 			{% translate "SUBMISSION_ACCEPTED_FOR_GRADING" %}
 		</div>
-		<div class="exercise-content">
+		<div class="exercise-content" lang="{{ submission_page.content_language|default:course_language }}">
 			{{ submission_page.content|safe }}
 		</div>
 		{% elif submission.feedback and submission.feedback.strip %}
-		<div class="exercise-content">
+		<div class="exercise-content" lang="{{ submission.lang|default:course_language }}">
 			{{ submission.feedback|safe }}
 		</div>
 		{% elif submission.status == "waiting" %}

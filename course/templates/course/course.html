@@ -10,30 +10,44 @@
 {% block scripts %}
 {{ block.super }}
 <script>
-	function escapeHtml(unsafe) {
-		return unsafe
-			.replace(/&/g, "&amp;")
-			.replace(/</g, "&lt;")
-			.replace(/>/g, "&gt;")
-			.replace(/"/g, "&quot;")
-			.replace(/'/g, "&#039;");
-	};
-
 	$(function () {
-		const lastVisitedObject = JSON.parse(localStorage.getItem("lastVisitedReminder"));
-		if (lastVisitedObject) {
-			const lastVisited = lastVisitedObject[$("a.menu-home").attr("href")];
-			if (lastVisited) {
-				const alert = $('#left-off-reminder');
-				alert.removeClass("d-none");
-
-				// Add link child
-				const link = $("<a></a>");
-				link.attr("href", escapeHtml(lastVisited.url));
-				link.text(lastVisited.title);
-				alert.append(link);
-			}
+		const coursePath = $("a.menu-home").attr("href");
+		const lastVisited = JSON.parse(localStorage.getItem("lastVisitedReminder"))?.[coursePath];
+		if (!lastVisited) {
+			return;
 		}
+
+		const url = new URL(lastVisited.url, window.location.href);
+		if (url.origin !== window.location.origin || !url.pathname.startsWith(coursePath)) {
+			return;
+		}
+		const preview = "{{ query_language|default:''|escapejs }}";
+		if (preview) {
+			url.searchParams.set("hl", preview);
+		} else {
+			url.searchParams.delete("hl");
+		}
+
+		const language = "{{ course_language|escapejs }}";
+		const indexLinks = document.querySelectorAll(
+			"#modulesAccordion .results-table a[href], #modulesAccordion [data-reminder-url], ul.toc a[href]"
+		);
+		const indexLink = [...indexLinks].find(link => {
+			const linkUrl = new URL(link.dataset.reminderUrl ?? link.href, window.location.href);
+			return linkUrl.origin === url.origin && linkUrl.pathname === url.pathname && !linkUrl.hash;
+		});
+		const title = (indexLink?.dataset.reminderTitle ?? indexLink?.textContent.trim()) || lastVisited.titles?.[language];
+		if (!title) {
+			return;
+		}
+
+		const alert = $("#left-off-reminder");
+		$("<a></a>")
+			.attr("href", url.href)
+			.attr("lang", language)
+			.text(title)
+			.appendTo(alert);
+		alert.removeClass("d-none");
 	});
 </script>
 {% endblock %}
