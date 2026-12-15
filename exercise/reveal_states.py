@@ -82,10 +82,7 @@ class ExerciseRevealState(BaseRevealState):
         # cache entry is fetched here.
         if isinstance(exercise, BaseExercise):
             from .cache.points import ExercisePoints # pylint: disable=import-outside-toplevel
-            # 'True' is always passed to CachedPoints as the show_unrevealed argument
-            # because we need to know the actual points.
-            entry = ExercisePoints.get(exercise, student, True)
-            self.cache = entry
+            self.cache = ExercisePoints.get(exercise, student)
         else:
             self.cache = exercise
 
@@ -95,7 +92,7 @@ class ExerciseRevealState(BaseRevealState):
     def get_points(self) -> Optional[int]:
         if not self.cache.graded or self.cache.unofficial:
             return 0
-        return self.cache.completion_points
+        return self.cache._true_completion_points
 
     def get_max_points(self) -> Optional[int]:
         return self.cache.max_points
