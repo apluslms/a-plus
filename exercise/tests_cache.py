@@ -15,6 +15,7 @@ from .cache.points import (
     ExercisePoints,
 )
 from .models import BaseExercise, CourseChapter, LearningObject, RevealRule, StaticExercise, Submission
+from .reveal_states import ExerciseRevealState
 from deviations.models import DeadlineRuleDeviation
 
 
@@ -612,6 +613,99 @@ class CachedPointsTest(CourseTestCase):
         self.assertFalse(entry.unofficial)
         self.assertEqual(entry.points, 50)
 
+    def test_unrevealed_points_after_privileged_cache_rebuild(self):
+        chapter = CourseChapter.objects.create(
+            name="Exam chapter",
+            course_module=self.module,
+            category=self.category,
+            url="exam-chapter",
+        )
+        self.exercise.parent = chapter
+        self.exercise.grading_mode = BaseExercise.GRADING_MODE.LAST
+        self.exercise.submission_feedback_reveal_rule = RevealRule.objects.create(
+            trigger=RevealRule.TRIGGER.MANUAL,
+        )
+        self.exercise.save()
+
+        before = CachedPoints(self.instance, self.student)
+        visible_total = before.total().points
+        visible_module = before.find(self.module)[0].points
+        visible_category = before.data.categories[self.category.id].points
+
+        submission = Submission.objects.create(exercise=self.exercise)
+        submission.submitters.add(self.student.userprofile)
+        submission.set_points(1, 1)
+        submission.set_ready()
+        submission.save()
+
+        privileged = CachedPoints(self.instance, self.student, show_unrevealed=True)
+        self.assertEqual(privileged.find(chapter)[0].points, self.exercise.max_points)
+        self.assertEqual(privileged.total().points, visible_total + self.exercise.max_points)
+        self.assertTrue(privileged.total().as_dict()["feedback_revealed"])
+
+        student = CachedPoints(self.instance, self.student)
+        chapter_entry = student.find(chapter)[0]
+        module_entry = student.find(self.module)[0]
+        exercise_entry = chapter_entry.children[0]
+        self.assertEqual(chapter_entry.formatted_points, "?")
+        self.assertEqual(exercise_entry.formatted_points, "?")
+        self.assertIs(exercise_entry.best_submission.exercise, exercise_entry)
+        self.assertEqual(module_entry.formatted_points, f"{visible_module}+")
+        self.assertEqual(student.data.categories[self.category.id].formatted_points, f"{visible_category}+")
+        self.assertEqual(student.total().formatted_points, f"{visible_total}+")
+        self.assertFalse(student.total().as_dict()["feedback_revealed"])
+        self.assertNotIn("_feedback_revealed", student.total().as_dict())
+        self.assertNotIn("_show_unrevealed", student.total().as_dict())
+
+        # Subsequent privileged read from the student-read cache still sees true points.
+        privileged = CachedPoints(self.instance, self.student, show_unrevealed=True)
+        self.assertEqual(privileged.find(chapter)[0].points, self.exercise.max_points)
+        self.assertEqual(privileged.find(self.exercise)[0].points, self.exercise.max_points)
+        self.assertEqual(privileged.total().points, visible_total + self.exercise.max_points)
+
+        rule = self.exercise.submission_feedback_reveal_rule
+        rule.currently_revealed = True
+        rule.save(update_fields=["currently_revealed"])
+
+        revealed = CachedPoints(self.instance, self.student)
+        self.assertEqual(revealed.find(chapter)[0].points, self.exercise.max_points)
+        self.assertEqual(revealed.total().formatted_points, str(visible_total + self.exercise.max_points))
+
+    def test_unresolved_proxies_resolve_before_feedback_revealed(self):
+        chapter = CourseChapter.objects.create(
+            name="Lazy exam chapter",
+            course_module=self.module,
+            category=self.category,
+            url="lazy-exam-chapter",
+        )
+        self.exercise.parent = chapter
+        self.exercise.submission_feedback_reveal_rule = RevealRule.objects.create(
+            trigger=RevealRule.TRIGGER.MANUAL,
+        )
+        self.exercise.save()
+
+        visible_module = CachedPoints(self.instance, self.student).find(self.module)[0].points
+        submission = Submission.objects.create(exercise=self.exercise)
+        submission.submitters.add(self.student.userprofile)
+        submission.set_points(1, 1)
+        submission.set_ready()
+        submission.save()
+
+        # Warm the cache with a privileged request, then read via lazy proxies as a student.
+        CachedPoints(self.instance, self.student, show_unrevealed=True)
+        lazy_student = CachedPoints(self.instance, self.student, prefetch_children=False)
+        lazy_exercise = lazy_student.entry_for_exercise(self.exercise)
+        self.assertFalse(lazy_exercise._resolved)
+        self.assertEqual(lazy_exercise.formatted_points, "?")
+        self.assertTrue(lazy_exercise._resolved)
+        self.assertEqual(lazy_exercise.points, 0)
+        self.assertEqual(lazy_exercise.parent.formatted_points, "?")
+        self.assertEqual(lazy_exercise.module.formatted_points, f"{visible_module}+")
+
+        unresolved_proxy = ExercisePoints.proxy(self.exercise.id, self.student.id, modifiers=(False,))
+        self.assertEqual(unresolved_proxy.completion_points, 0)
+        self.assertFalse(unresolved_proxy.feedback_revealed)
+
     def test_is_revealed(self):
         module_chapter = CourseChapter.objects.create(
             name="test course chapter",
@@ -723,13 +817,72 @@ class ExercisePointsTest(ExerciseTestBase):
 
         student_exercise_entry = ExercisePoints.get(exercise, self.user, show_unrevealed=False)
         self.assertEqual((student_exercise_entry.points, student_exercise_entry.completion_points), (0, 0))
+        self.assertFalse(student_exercise_entry.feedback_revealed)
         staff_exercise_entry = ExercisePoints.get(exercise, self.user, show_unrevealed=True)
         self.assertEqual((staff_exercise_entry.points, staff_exercise_entry.completion_points), (120, 100))
+        self.assertTrue(staff_exercise_entry.feedback_revealed)
+        self.assertEqual(ExerciseRevealState(exercise, self.user).get_points(), 100)
 
         feedback_rule.currently_revealed = True
         feedback_rule.save(update_fields=['currently_revealed'])
         self.assertTrue(ModulePoints.get(module, self.user, show_unrevealed=False).is_model_answer_revealed)
         self.assertTrue(model_chapter.can_be_shown_as_module_model_solution(self.user))
+
+    def test_show_zero_points_immediately_preserves_staff_and_student_visibility(self) -> None:
+        self.base_exercise.submission_feedback_reveal_rule = RevealRule.objects.create(
+            trigger=RevealRule.TRIGGER.MANUAL,
+            currently_revealed=False,
+            show_zero_points_immediately=True,
+        )
+        self.base_exercise.save(update_fields=['submission_feedback_reveal_rule'])
+        self.submission.status = Submission.STATUS.READY
+        self.submission.grade = 50
+        self.submission.save(update_fields=['status', 'grade'])
+        zero_submission = Submission.objects.create(
+            exercise=self.base_exercise,
+            status=Submission.STATUS.READY,
+            grade=0,
+        )
+        zero_submission.submitters.add(self.user.userprofile)
+
+        cache.clear()
+        staff_entry = ExercisePoints.get(self.base_exercise, self.user, show_unrevealed=True)
+        self.assertEqual(staff_entry.official_points, 50)
+        staff_by_id = {s.id: s for s in staff_entry.submissions}
+        self.assertTrue(staff_by_id[self.submission.id].feedback_revealed)
+        self.assertEqual(staff_by_id[self.submission.id].points, 50)
+        self.assertTrue(staff_by_id[zero_submission.id].feedback_revealed)
+        self.assertEqual(staff_by_id[zero_submission.id].points, 0)
+
+        student_entry = ExercisePoints.get(self.base_exercise, self.user, show_unrevealed=False)
+        self.assertFalse(student_entry.feedback_revealed)
+        student_by_id = {s.id: s for s in student_entry.submissions}
+        self.assertFalse(student_by_id[self.submission.id].feedback_revealed)
+        self.assertEqual(student_by_id[self.submission.id].formatted_points, "?")
+        self.assertTrue(student_by_id[zero_submission.id].feedback_revealed)
+        self.assertEqual(student_by_id[zero_submission.id].formatted_points, "0")
+
+    def test_submission_entry_passed_follows_feedback_visibility(self) -> None:
+        self.base_exercise.points_to_pass = 50
+        self.base_exercise.submission_feedback_reveal_rule = RevealRule.objects.create(
+            trigger=RevealRule.TRIGGER.MANUAL,
+            currently_revealed=False,
+        )
+        self.base_exercise.save(update_fields=['points_to_pass', 'submission_feedback_reveal_rule'])
+        self.submission.status = Submission.STATUS.READY
+        self.submission.grade = 60
+        self.submission.save(update_fields=['status', 'grade'])
+
+        cache.clear()
+        staff_entry = ExercisePoints.get(self.base_exercise, self.user, show_unrevealed=True)
+        staff_by_id = {s.id: s for s in staff_entry.submissions}
+        self.assertTrue(staff_entry.passed)
+        self.assertTrue(staff_by_id[self.submission.id].passed)
+
+        student_entry = ExercisePoints.get(self.base_exercise, self.user, show_unrevealed=False)
+        student_by_id = {s.id: s for s in student_entry.submissions}
+        self.assertFalse(student_entry.passed)
+        self.assertFalse(student_by_id[self.submission.id].passed)
 
     def test_forced_points(self) -> None:
         self.submission.set_points(5, 10)

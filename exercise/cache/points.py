@@ -26,7 +26,7 @@ from django.utils import timezone
 
 from course.models import CourseInstance, CourseModule, StudentGroup, StudentModuleGoal
 from deviations.models import DeadlineRuleDeviation, MaxSubmissionsRuleDeviation
-from lib.cache.cached import DBDataManager, Dependencies, ProxyManager, resolve_proxies
+from lib.cache.cached import CacheBase, DBDataManager, Dependencies, ProxyManager, resolve_proxies
 from lib.helpers import format_points
 from notification.models import Notification
 from .basetypes import (
@@ -97,7 +97,7 @@ def next_timestamp(timestamps) -> Optional[float]:
 
 
 def _add_to(target: Union[ModulePoints, CategoryPoints, Totals], entry: ExercisePoints) -> None:
-    target.feedback_revealed = target.feedback_revealed and entry.feedback_revealed
+    target._feedback_revealed = target._feedback_revealed and entry._feedback_revealed
 
     if not entry.graded:
         return
@@ -291,18 +291,24 @@ class CommonPointData:
     _passed: bool = field(default=False, repr=False) # Use .passed instead.
     _true_points: int = field(default=0, repr=False) # Includes unrevealed info. Use .points instead.
     _points: int = field(default=0, repr=False) # Use .points instead.
-    feedback_revealed: bool = True
+    _feedback_revealed: bool = True
+    _show_unrevealed = False
 
     passed = RevealableAttribute[bool]()
     points = RevealableAttribute[int]()
+
+    @property
+    def feedback_revealed(self) -> bool:
+        if isinstance(self, CacheBase) and not self._resolved:
+            resolve_proxies([self])
+        return self._show_unrevealed or self._feedback_revealed
 
     @property
     def formatted_points(self) -> str:
         return format_points(self.points, self.feedback_revealed, self._is_container)
 
     def reveal(self, show_unrevealed: bool = False):
-        if show_unrevealed:
-            self.feedback_revealed = True
+        self._show_unrevealed = show_unrevealed
 
 
 @dataclass(repr=False)
@@ -322,7 +328,9 @@ TotalsType = TypeVar("TotalsType", bound=TotalsBase)
 class Totals(DifficultyStats, TotalsBase):
     def as_dict(self):
         revealable = ("passed", "points", "points_by_difficulty", "unconfirmed_points_by_difficulty")
-        hide = tuple(k for key in revealable for k in ("_true_" + key, "_" + key))
+        hide = ("_feedback_revealed", "_show_unrevealed") + tuple(
+            k for key in revealable for k in ("_true_" + key, "_" + key)
+        )
         out = {
             k: v
             for k,v in self.__dict__.items()
@@ -330,7 +338,7 @@ class Totals(DifficultyStats, TotalsBase):
         }
         out.update(
             (k, getattr(self, k))
-            for k in revealable
+            for k in (*revealable, "feedback_revealed")
         )
         return out
 
@@ -462,28 +470,33 @@ class LearningObjectPoints(CommonPointData, LearningObjectEntryBase["ModulePoint
     def post_build(self, precreated: ProxyManager):
         self.reveal(self._modifiers[0])
 
-        if isinstance(self.module, ModulePoints):
+        if isinstance(self.module, ModulePoints) and self.module._modifiers == self._modifiers:
             return
 
         user_id = self._params[1]
         modifiers = self._modifiers
 
-        self.module = precreated.get_or_create_proxy(ModulePoints, *self.module._params, user_id, modifiers=modifiers)
+        self.module = precreated.get_or_create_proxy(
+            ModulePoints,
+            self.module._params[0],
+            user_id,
+            modifiers=modifiers,
+        )
 
         self.model_answer_modules = [
-            precreated.get_or_create_proxy(ModulePoints, *module._params, user_id, modifiers=modifiers)
+            precreated.get_or_create_proxy(ModulePoints, module._params[0], user_id, modifiers=modifiers)
             for module in self.model_answer_modules
         ]
 
         if self.parent:
             self.parent = precreated.get_or_create_proxy(
-                LearningObjectPoints, *self.parent._params, user_id, modifiers=modifiers
+                LearningObjectPoints, self.parent._params[0], user_id, modifiers=modifiers
             )
 
         children = self.children
         for i, params in enumerate(children):
             children[i] = precreated.get_or_create_proxy(
-                LearningObjectPoints, *params._params, user_id, modifiers=modifiers
+                LearningObjectPoints, params._params[0], user_id, modifiers=modifiers
             )
 
     def get_proxy_keys(self) -> Iterable[str]:
@@ -540,7 +553,7 @@ class LearningObjectPoints(CommonPointData, LearningObjectEntryBase["ModulePoint
         self._true_passed = True
         self._passed = True
         self.submission_count = 0
-        self.feedback_revealed = True
+        self._feedback_revealed = True
         self.max_points = 0
         self._true_points = 0
         self._points = 0
@@ -549,7 +562,7 @@ class LearningObjectPoints(CommonPointData, LearningObjectEntryBase["ModulePoint
                 self._true_children_unconfirmed = self._true_children_unconfirmed and not entry._true_passed
                 self._children_unconfirmed = self._children_unconfirmed and not entry._passed
             elif entry.is_visible():
-                self.feedback_revealed = self.feedback_revealed and entry.feedback_revealed
+                self._feedback_revealed = self._feedback_revealed and entry._feedback_revealed
                 self.max_points += entry.max_points
                 self.submission_count += entry.submission_count
                 self._expires_on = none_min(self._expires_on, entry._expires_on)
@@ -643,11 +656,11 @@ class ExercisePoints(LearningObjectPoints):
     def post_build(self, precreated: ProxyManager):
         super().post_build(precreated)
         for submission in self.submissions:
-            if not self.show_zero_points_immediately:
-                submission.reveal(self._modifiers[0])
-            else:
-                if submission._true_points == 0:
-                    submission.feedback_revealed = True
+            submission.exercise = self
+            submission.reveal(
+                self._modifiers[0]
+                or (bool(self.show_zero_points_immediately) and submission._true_points == 0)
+            )
 
     # pylint: disable-next=too-many-locals
     def _generate_data( # pylint: disable=too-many-branches too-many-statements # noqa: MC0001
@@ -763,7 +776,6 @@ class ExercisePoints(LearningObjectPoints):
                 unofficial_submission_type = submission.unofficial_submission_type,
                 date = submission.submission_time,
                 url = submission.get_url('submission-plain'),
-                feedback_revealed = True,
                 feedback_reveal_time = None,
                 hash = submission_hash,
                 force_exercise_points = submission.force_exercise_points,
@@ -857,18 +869,18 @@ class ExercisePoints(LearningObjectPoints):
             self._completion_points = 0
             self._passed = False
 
-        self.feedback_revealed = is_revealed
+        self._feedback_revealed = is_revealed
         self.feedback_reveal_time = reveal_time
         self._expires_on = timestamp
 
         for submission in self.submissions:
             if is_revealed:
                 submission._points = submission._true_points
-                self._passed = self._true_passed
+                submission._passed = submission._true_passed
             else:
                 submission._points = 0
-                self._passed = False
-            submission.feedback_revealed = is_revealed
+                submission._passed = False
+            submission._feedback_revealed = is_revealed
             submission.feedback_reveal_time = reveal_time
 
         return {
@@ -913,20 +925,20 @@ class ModulePoints(DifficultyStats, ModuleEntryBase[LearningObjectPoints]):
     def post_build(self, precreated: ProxyManager):
         self.reveal(self._modifiers[0])
 
-        if isinstance(self.instance, CachedPointsData):
+        if isinstance(self.instance, CachedPointsData) and self.instance._modifiers == self._modifiers:
             return
 
         user_id = self._params[1]
         modifiers = self._modifiers
 
         self.instance = precreated.get_or_create_proxy(
-            CachedPointsData, *self.instance._params, user_id, modifiers=modifiers
+            CachedPointsData, self.instance._params[0], user_id, modifiers=modifiers
         )
 
         children = self.children
         for i, params in enumerate(children):
             children[i] = precreated.get_or_create_proxy(
-                LearningObjectPoints, *params._params, user_id, modifiers=modifiers
+                LearningObjectPoints, params._params[0], user_id, modifiers=modifiers
             )
 
     def _generate_data(
@@ -942,7 +954,7 @@ class ModulePoints(DifficultyStats, ModuleEntryBase[LearningObjectPoints]):
         self._passed = True
         self._true_points = 0
         self._points = 0
-        self.feedback_revealed = True
+        self._feedback_revealed = True
         self._true_points_by_difficulty = {}
         self._points_by_difficulty = {}
         self._true_unconfirmed_points_by_difficulty = {}
@@ -1020,7 +1032,9 @@ class CachedPointsData(CachedDataBase[ModulePoints, EitherExerciseEntry, Categor
         for category in self.categories.values():
             category.reveal(show_unrevealed)
 
-        if not self.modules or isinstance(self.modules[0], ModulePoints):
+        if not self.modules or (
+            isinstance(self.modules[0], ModulePoints) and self.modules[0]._modifiers == self._modifiers
+        ):
             return
 
         user_id = self._params[1]
@@ -1029,14 +1043,14 @@ class CachedPointsData(CachedDataBase[ModulePoints, EitherExerciseEntry, Categor
         modules = self.modules
         module_index = self.module_index
         for i, entry in enumerate(modules):
-            proxy = precreated.get_or_create_proxy(ModulePoints, *entry._params, user_id, modifiers=modifiers)
+            proxy = precreated.get_or_create_proxy(ModulePoints, entry._params[0], user_id, modifiers=modifiers)
             modules[i] = proxy
             module_index[entry._params[0]] = proxy
 
         exercise_index = self.exercise_index
         for k, entry in exercise_index.items():
             exercise_index[k] = precreated.get_or_create_proxy(
-                LearningObjectPoints, *entry._params, user_id, modifiers=modifiers
+                LearningObjectPoints, entry._params[0], user_id, modifiers=modifiers
             )
 
     @classmethod
