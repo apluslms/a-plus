@@ -1,5 +1,5 @@
-from collections import OrderedDict
-from typing import List
+from collections import OrderedDict, defaultdict
+from typing import Dict, List
 
 from django.conf import settings
 
@@ -39,7 +39,12 @@ def aggregate_points(profiles, taggings, exercises: List[LearningObjectContent],
 
     # Prefetch all tag_id - user_id pairs at once from DB to avoid multiple queries
     # TODO: Ideally this should probably be done in api.csv.views
-    all_tags = list(taggings.all().values('user_id','tag_id'))
+    # The tags are grouped by the user id already here, so that every tagging row is
+    # visited once. Searching the prefetched rows per profile would scan the whole
+    # list of taggings for each student, which is quadratic in the class size.
+    tags_by_user: Dict[int, List[int]] = defaultdict(list)
+    for tagging in taggings.all().values('user_id', 'tag_id'):
+        tags_by_user[tagging['user_id']].append(tagging['tag_id'])
 
     sheet = []
 
@@ -50,11 +55,10 @@ def aggregate_points(profiles, taggings, exercises: List[LearningObjectContent],
             settings.EXTERNAL_USER_LABEL.lower() if profile.is_external else settings.INTERNAL_USER_LABEL.lower()
         ]
         # Instead of filtering the Django resultset (which causes a new DB query),
-        # we find the users' tags manually from the prefetched array of dicts
-        other_tags = list(item for item in all_tags if item["user_id"] == profile.id)
-        #other_tags = all_tags.all().filter(user_id=profile.id)
-        for tag in other_tags:
-            user_tags.append(str(tag['tag_id']))
+        # the users' tags are read from the prefetched dict of user id to tag ids,
+        # keeping the order the taggings were fetched in.
+        for tag_id in tags_by_user.get(profile.id, ()):
+            user_tags.append(str(tag_id))
         #user_tags.extend(tags.get(uid, []))
         row = OrderedDict([
             ('UserID', uid),

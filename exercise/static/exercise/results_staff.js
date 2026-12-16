@@ -62,6 +62,22 @@
     let _activeSummaryItems = [];
 
     /**
+     * Counter identifying the newest student data request issued by
+     * loadStudentData(). Only the response of the newest request rebuilds the
+     * table. Without this, two options clicked in quick order (for instance
+     * "Include unofficial points" and "Include unconfirmed points") could both
+     * rebuild the table, and the response that happened to arrive last - not
+     * necessarily the one matching the checkboxes - would be displayed.
+     */
+    let _dataLoadId = 0;
+
+    /**
+     * The pending requests of the newest student data load, so that a newer
+     * load can abandon them instead of letting them rebuild the table later.
+     */
+    let _dataLoadRequests = [];
+
+    /**
      * Enum for _displayMode
      */
     const dm = { DIFFICULTY: 1, MODULE: 2, EXERCISE: 3 }
@@ -84,6 +100,42 @@
      * most of the code uses dtVar which gets defined in the initComplete callback of DataTables.
      */
     var dtApi;
+
+    /**
+     * The API of the table that is currently shown. It is defined by the initComplete
+     * callback of DataTables and taken away by loadStudentData when the table is
+     * destroyed, because the callbacks scheduled earlier than that - the debounced
+     * searches above all - must not use the API of a table that no longer exists.
+     */
+    var dtVar;
+
+    /**
+     * Can the table API still be used? Everything that runs later than the click that
+     * reloaded the data - the debounced column searches, the debounced summary update of
+     * the global search box, and the initial view of a table whose translation file is
+     * still being fetched - has to ask this before touching the table. Using a destroyed
+     * table throws an exception inside DataTables, which leaves the page with an empty
+     * table and no way to fill it without reloading the page.
+     */
+    function tableIsAlive() {
+        return dtVar !== undefined && $.fn.dataTable.isDataTable('#table-points');
+    }
+
+    /**
+     * The search filter of the "Show only students with submissions" checkbox, while it is
+     * active. The filters of DataTables are stored in an array shared by all tables, so the
+     * function is kept here to make sure that the right one is removed when the checkbox is
+     * unticked or the filters are reset: removing the last filter of the array would remove
+     * a filter added by something else and leave ours behind.
+     */
+    var _withSubmissionsFilter;
+
+    /**
+     * The search filter that compares the points of a row with the values typed into the
+     * search boxes of the points columns. A new copy of it is added whenever the table is
+     * built, so the copy of the destroyed table has to be removed with it.
+     */
+    var _pointsRangeFilter;
 
     /**
      * Due to issues with getting the DataTables custom search work with dynamic columns,
@@ -249,6 +301,7 @@
      * @param {string} search string to search for
      */
     function bigColumnSearch(col,search) {
+        if (!tableIsAlive()) return;
         dtVar.column(col).search(search);
         recalculateTable(); // draw() is called at the end of this
         $('th.col-' + col + '.sorting').find('input').focus(); // return focus to search box after searching
@@ -262,14 +315,62 @@
     var recalculateTableDebounced = debounce(bigColumnSearch, 500);
 
     /**
+     * The global "Search:" box of DataTables filters the rows on its own, without
+     * going through any of the handlers of this page, which left the summary rows
+     * describing the students that had been filtered out. The summary rows are
+     * recalculated for it the same way and with the same debounce as the searches
+     * of the point columns. The input is generated (and regenerated) by DataTables,
+     * so the listener is delegated, and the table may be gone when the debounced
+     * call is made because an option that reloads the data was clicked meanwhile.
+     */
+    var recalculateAfterGlobalSearch = debounce(function() {
+        if (tableIsAlive()) {
+            recalculateTable();
+        }
+    }, 500);
+    $(document).on('keyup input change search',
+            '#table-points_wrapper .dt-search input, #table-points_wrapper .dataTables_filter input',
+            function() {
+        recalculateAfterGlobalSearch();
+    });
+
+    /**
+     * Removes the search filter of this page from `$.fn.dataTable.ext.search`. The filters
+     * are shared by every DataTable of the page and stay there after a table has been
+     * destroyed, so a filter that is added again needs this.
+     */
+    function removeSearchFilter(filter) {
+        if (filter !== undefined) {
+            const index = $.fn.dataTable.ext.search.indexOf(filter);
+            if (index !== -1) {
+                $.fn.dataTable.ext.search.splice(index, 1);
+            }
+        }
+    }
+
+    /**
+     * Removes the search filter of the "Show only students with submissions" checkbox from
+     * the filters shared by all DataTables instances, if it is active.
+     */
+    function removeWithSubmissionsFilter() {
+        removeSearchFilter(_withSubmissionsFilter);
+        _withSubmissionsFilter = undefined;
+    }
+
+    /**
      * Clears all search fields in column headers and DataTables internals
      */
     function clearSearch() {
+        if (!tableIsAlive()) return;
         colSearchVals = {}; // clear our custom search columns bookkeeping
         $( 'thead#table-heading input').val(''); // clear column search box values
         // clear checked tag filters
         tagButtonsRef.children('span').removeClass('glyphicon-unchecked').removeClass('glyphicon-check').addClass('glyphicon-unchecked');
         $('.withsubs-checkbox').prop('checked', false); // clear "show only students with submissions" checkbox
+        // Removing the filter is not done by the checkbox: setting it unchecked does not
+        // run its change handler, so the table would go on hiding the students who have no
+        // submissions although the checkbox now looks unused.
+        removeWithSubmissionsFilter();
         $('div.filter-users input.tags-operator').first().prop('checked',true); // reset tags search operator to first option (AND)
         dtVar.search(''); // clear general DataTables search
         dtVar.columns().search(''); // clear ALL column-specific searches
@@ -280,6 +381,7 @@
      * Clears search fields related to dynamically generated columns
      */
      function clearPointsSearch() {
+         if (!tableIsAlive()) return;
          // clear our custom search columns bookkeeping for dynamic columns
         /*const colSearchValsAsArray = Object.entries(colSearchVals);
         const staticColsArray = dtVar.columns('.static');
@@ -297,6 +399,7 @@
      * Does a search on the tags column based on the tag selections by user
      */
     function searchForSelectedTags() {
+        if (!tableIsAlive()) return;
         let activeTags = [];
         tagButtonsRef.each(function() {
             //if($(this).children('span').hasClass('glyphicon-check')) activeTags.push(_reverseUsertags[$(this).data('tag-slug')]);
@@ -314,9 +417,12 @@
 
     /**
      * Recreates summary rows html and append it to the datatable header
-     * based on which summary items are selected via checkboxes
+     * based on which summary items are selected via checkboxes.
+     * The API of the table that drew is passed by the caller: the callback of the first
+     * draw of a table runs before the table has been stored into dtVar, and the API of the
+     * previous table must not be used after it has been destroyed.
      */
-    function recreateSummaryRows() {
+    function recreateSummaryRows(api) {
         let rowStart = '<tr class="summaryitem">';
         let rowEnd = '</tr>';
         var tableheading = $('thead#table-heading');
@@ -345,12 +451,12 @@
                 '</th>'
             );
 
-            var cols = dtVar.columns('.' + dmRev[_displayMode]);
+            var cols = api.columns('.' + dmRev[_displayMode]);
 
             for(var d in cols[0]) {
                 if(summArray[item] !== undefined) {
                     // Only add cell if the column is currently visible
-                    if(dtVar.columns(cols[0][d]).visible()[0]) {
+                    if(api.columns(cols[0][d]).visible()[0]) {
                         cells += '<td>' + summArray[item][cols.indexes()[d]] + '</td>';
                     }
                 }
@@ -370,10 +476,45 @@
      * do calculations and assignments required for that mode.
      */
     function recalculateTable() {
+        // The table may have been destroyed while this was scheduled by a debounce
+        if (!tableIsAlive()) return;
         let selectedModules = moduleSelectRef.val();
         let selectedExercises = exerciseSelectRef.val();
         var pointsGrandTotal = 0;
         var pointsModuleTotal = [];
+
+        /**
+         * The summary rows the user has selected. The values calculated below are used
+         * only by these rows (and by the averages derived from them), so nothing is
+         * calculated for a row that is not shown. A summary row is recalculated also
+         * when it is selected, so a value never goes stale.
+         */
+        const shownSummaries = {};
+        for(var s in summaries) {
+            shownSummaries[s] = _activeSummaryItems.includes(String(summaries[s].ROW));
+        }
+        // The submission counts of an exercise are needed by these rows only:
+        const calcSubSums = shownSummaries[sv.TOTAL_SUBS] || shownSummaries[sv.AVG_SUBS_PER_STUD];
+        // The points of an exercise are needed by these rows only:
+        const calcPointSums = shownSummaries[sv.AVG_PTS_PER_STUD];
+        // These rows need the list of the students that have submissions:
+        const calcStudentsWithSubs = shownSummaries[sv.STUDS_WITH_SUBS]
+            || shownSummaries[sv.AVG_SUBS_PER_STUD] || shownSummaries[sv.AVG_PTS_PER_STUD];
+        // This row needs the list of the students that have received the maximum points:
+        const calcStudentsWithMax = shownSummaries[sv.STUDS_WITH_MAX_POINTS];
+        // Reading a column of the table materializes the value of every student, so the
+        // columns are read once per exercise and only when their values are required.
+        // The module columns always show the total points of each student in the module.
+        const readSubsColumn = calcSubSums || calcStudentsWithSubs;
+        const readPointsColumn = calcPointSums || calcStudentsWithMax || _displayMode === dm.MODULE;
+        /**
+         * The student ids of the rows that pass the current filters, in the same order as
+         * the filtered column data. Reading the whole student id column per row would make
+         * the calculation quadratic in the number of students.
+         */
+        const filteredStudentIds = (calcStudentsWithSubs || calcStudentsWithMax)
+            ? dtVar.column(0, {search: 'applied'}).data()
+            : null;
 
         /**
          * Initialize arrays to store total summaries. Some summaries need to keep
@@ -480,34 +621,40 @@
                                 var maxPoints = _exercises[moduleIdx].exercises[exerciseIdx].max_points;
 
                                 /**
-                                 * Calculate a sum of submission count column
-                                 * (excluding rows filtered out by searching for string/tag).
-                                 * Note, that this column is always hidden in the datatable and used for calculations only
+                                 * The submission count column and the points column of this exercise,
+                                 * excluding the rows filtered out by searching for string/tag. Both
+                                 * columns are read from the datatable at most once here and reused for
+                                 * all the sums and filters of this exercise. Note, that the submission
+                                 * count column is always hidden in the datatable and used for
+                                 * calculations only.
                                  */
-                                var totalSubs = dtVar.column(exIdx - 1, {search: 'applied'}).data().sum();
+                                const subsColumn = readSubsColumn
+                                    ? dtVar.column(exIdx - 1, {search: 'applied'}).data()
+                                    : null;
+                                const pointsColumn = readPointsColumn
+                                    ? dtVar.column(exIdx, {search: 'applied'}).data()
+                                    : null;
+
+                                // A sum of the submission count column of this exercise
+                                var totalSubs = subsColumn ? subsColumn.sum() : 0;
+
+                                // A sum of the total points column of this exercise
+                                var totalPoints = pointsColumn ? pointsColumn.sum() : 0;
 
                                 /**
-                                 * Calculate a sum of total points column
-                                 * (excluding rows filtered out by searching for string/tag).
-                                 */
-                                var totalPoints = dtVar.column(exIdx, {search: 'applied'}).data().sum();
-
-                                /**
-                                 * Filter the visible student rows with submission count > 0.
-                                 * Save these students into an array studentsWithSubs
-                                 * and the amount (array length) to numStudentsWithSubs
+                                 * The visible students with submission count > 0, saved into an array
+                                 * studentsWithSubs, and the amount to numStudentsWithSubs
                                  */
                                 let studentsWithSubs = [];
-                                const numStudentsWithSubs = dtVar
-                                    .column(exIdx - 1, {search: 'applied'})
-                                    .data()
-                                    .filter( function ( value, index ) {
-                                        if(value > 0) {
-                                            studentsWithSubs.push(dtVar.column(0).data()[index]);
-                                            return true;
-                                        } else return false;
+                                let numStudentsWithSubs = 0;
+                                if (subsColumn !== null && calcStudentsWithSubs) {
+                                    for (let i = 0; i < subsColumn.length; i++) {
+                                        if (subsColumn[i] > 0) {
+                                            studentsWithSubs.push(filteredStudentIds[i]);
+                                        }
                                     }
-                                ).length;
+                                    numStudentsWithSubs = studentsWithSubs.length;
+                                }
 
                                 /**
                                  * Calculate the submission averages based on the previous filtering operations
@@ -525,21 +672,23 @@
                                 }
 
                                 /**
-                                 * Filter visible student rows and compare each with the maximum points
-                                 * from this exercise. Add matching students to maxPointsStudents array.
+                                 * The visible students who received exactly the maximum points of this
+                                 * exercise, saved into maxPointsStudents array. maxPointsStudentsSet is
+                                 * the same set for fast lookups when intersecting with other sets of
+                                 * students.
                                  */
                                 let maxPointsStudents = [];
+                                const maxPointsStudentsSet = new Set();
                                 if(maxPoints > 0) {
-                                    studentsWithMaxPoints = dtVar
-                                        .column(exIdx, {search: 'applied'})
-                                        .data()
-                                        .filter( function ( value, index ) {
-                                            if(value === maxPoints) {
-                                                maxPointsStudents.push(dtVar.column(0).data()[index]);
-                                                return true;
-                                            } else return false;
+                                    if(calcStudentsWithMax) {
+                                        for (let i = 0; i < pointsColumn.length; i++) {
+                                            if (pointsColumn[i] === maxPoints) {
+                                                maxPointsStudents.push(filteredStudentIds[i]);
+                                                maxPointsStudentsSet.add(filteredStudentIds[i]);
+                                            }
                                         }
-                                    );
+                                    }
+                                    studentsWithMaxPoints = maxPointsStudents;
                                 } else {
                                     studentsWithMaxPoints = [];
                                     // If no max points in this exercise, no max points for the module, either
@@ -570,11 +719,10 @@
 
                                     // First assignment for a module
                                     if(!moduleScores.length) {
-                                        moduleScores = dtVar.column(exIdx, {search: 'applied'})
-                                        .data();
+                                        moduleScores = pointsColumn;
                                     } else {
                                         // If we already have points from exercises of this module, sum points by student
-                                        var sum = dtVar.column(exIdx, {search: 'applied'}).data()
+                                        var sum = pointsColumn
                                         .map(function (num, idx) {
                                             return num + moduleScores[idx];
                                         });
@@ -590,9 +738,14 @@
 
                                     // Only count distinct students for the module stats
                                     if(studentsWithSubs.length > 0) {
+                                        // The set holds the students already added to this union, because searching the
+                                        // array per student would make the calculation quadratic in the number of students.
+                                        const union = mSummaries[sv.STUDS_WITH_SUBS][modId];
+                                        const added = union.added || (union.added = new Set(union));
                                         studentsWithSubs.forEach(value => {
-                                            if(!mSummaries[sv.STUDS_WITH_SUBS][modId].includes(value)) {
-                                                mSummaries[sv.STUDS_WITH_SUBS][modId].push(value);
+                                            if(!added.has(value)) {
+                                                added.add(value);
+                                                union.push(value);
                                             }
                                         });
                                     }
@@ -615,7 +768,7 @@
                                             if(maxPointsStudents.length > 0) {
                                                 // Remove any students from the existing list who don't have max points from this exercise
                                                 var intersectionArray = mSummaries[sv.STUDS_WITH_MAX_POINTS][modId].filter(function(n) {
-                                                    return maxPointsStudents.indexOf(n) !== -1;
+                                                    return maxPointsStudentsSet.has(n);
                                                 });
                                                 mSummaries[sv.STUDS_WITH_MAX_POINTS][modId] = intersectionArray;
                                             } else {
@@ -660,7 +813,7 @@
                                             if(maxPointsStudents.length > 0) {
                                                 // Remove any students from the existing list who don't have max points from this exercise
                                                 var intersectionArray = dSummaries[sv.STUDS_WITH_MAX_POINTS][exDifficulty].filter(function(n) {
-                                                    return maxPointsStudents.indexOf(n) !== -1;
+                                                    return maxPointsStudentsSet.has(n);
                                                 });
                                                 dSummaries[sv.STUDS_WITH_MAX_POINTS][exDifficulty] = intersectionArray;
                                             } else {
@@ -672,9 +825,14 @@
 
                                     // Students with submissions: create union of all distinct students
                                     if(studentsWithSubs.length > 0) {
+                                        // The set holds the students already added to this union, because searching the
+                                        // array per student would make the calculation quadratic in the number of students.
+                                        const union = dSummaries[sv.STUDS_WITH_SUBS][exDifficulty];
+                                        const added = union.added || (union.added = new Set(union));
                                         studentsWithSubs.forEach(value => {
-                                            if(!dSummaries[sv.STUDS_WITH_SUBS][exDifficulty].includes(value)) {
-                                                dSummaries[sv.STUDS_WITH_SUBS][exDifficulty].push(value);
+                                            if(!added.has(value)) {
+                                                added.add(value);
+                                                union.push(value);
                                             }
                                         });
                                     }
@@ -691,9 +849,14 @@
                                     tSummaries[sv.STUDS_WITH_SUBS] = [];
                                 }
                                 if(studentsWithSubs.length > 0) {
+                                    // The set holds the students already added to this union, because searching the
+                                    // array per student would make the calculation quadratic in the number of students.
+                                    const union = tSummaries[sv.STUDS_WITH_SUBS];
+                                    const added = union.added || (union.added = new Set(union));
                                     studentsWithSubs.forEach(value => {
-                                        if(!tSummaries[sv.STUDS_WITH_SUBS].includes(value)) {
-                                            tSummaries[sv.STUDS_WITH_SUBS].push(value);
+                                        if(!added.has(value)) {
+                                            added.add(value);
+                                            union.push(value);
                                         }
                                     });
                                 }
@@ -837,6 +1000,10 @@
         /**
          * Put the calculated totals in place to datatable, regardless of mode
          */
+        const componentCols = dtVar.columns('.' + dmRev[_displayMode])[0];
+        // Number of students matching the current filters, used as the denominator of the
+        // percentages of the student count summaries
+        const visibleStudentCount = dtVar.rows({search: 'applied'})[0].length;
         for(var s in summaries) {
             if(summaries[s]["INITVAL"] === 0) {
                 if(tSummaries[s] === undefined) tSummaries[s] = 0;
@@ -858,19 +1025,18 @@
             /**
              * Calculate percentages of total for the summary columns
              */
-            const componentCols = dtVar.columns('.' + dmRev[_displayMode]);
-            for(var c in componentCols[0]) {
-                const compVal = summArray[s][componentCols[0][c]];
+            for(var c in componentCols) {
+                const compVal = summArray[s][componentCols[c]];
                 let totalVal;
                 if(s === sv.STUDS_WITH_MAX_POINTS || s === sv.STUDS_WITH_SUBS) {
-                    totalVal = dtVar.rows({search: 'applied'})[0].length;
+                    totalVal = visibleStudentCount;
                 } else {
                     totalVal = summArray[s][TOTAL_COL_ID];
                 }
                 const ratio = totalVal > 0 ? parseFloat(compVal * 100 / totalVal).toFixed(2) : 0;
                 //console.log(ratio);
                 if(ratio > 0) {
-                    summArray[s][componentCols[0][c]] = compVal + '<div class="ratio">' + ratio + '</div>';
+                    summArray[s][componentCols[c]] = compVal + '<div class="ratio">' + ratio + '</div>';
                 }
             };
         }
@@ -924,6 +1090,7 @@
      * @param {string} newMode display mode to change to
      */
     window.changeDisplayMode = function(newMode) {
+        if (!tableIsAlive()) return;
         if(newMode != _displayMode) {
             // Clear existing points column searches to not confuse user with hidden search options
             // (do not clear searches in student id, name or tags fields)
@@ -1135,10 +1302,31 @@
 
         // Destroy old data table if it exists
         // Also multiselects and event handlers that will be recreated
+        // Every widget is destroyed only if it actually exists: if an earlier
+        // load was superseded while it was running, it has already destroyed
+        // these, and destroying them again would throw an exception and leave
+        // the page without a table at all.
         if(dtApi !== undefined) {
-            dtApi.destroy();
-            moduleSelectRef.multiselect('destroy');
-            exerciseSelectRef.multiselect('destroy');
+            // The table whose translation file is still being fetched has not finished
+            // initializing, and destroying such a table fails inside DataTables. The table
+            // is rebuilt from scratch when the new data arrives, so the failure is logged
+            // and ignored instead of leaving the page without a table.
+            if ($.fn.dataTable.isDataTable('#table-points')) {
+                try {
+                    dtApi.destroy();
+                } catch (error) {
+                    console.error("Destroying the points table failed.", error);
+                }
+            }
+            // Nothing may use the API of the destroyed table any more. The callbacks that
+            // were scheduled before this moment ask tableIsAlive() before using it.
+            dtVar = undefined;
+            if (moduleSelectRef.data('multiselect')) {
+                moduleSelectRef.multiselect('destroy');
+            }
+            if (exerciseSelectRef.data('multiselect')) {
+                exerciseSelectRef.multiselect('destroy');
+            }
             moduleSelectRef.find('option').remove();
             exerciseSelectRef.find('option').remove();
             pointsTableRef.find('tr').remove();
@@ -1149,11 +1337,26 @@
         if (!ignore_last_grading_mode) pUrl = pointsUrl;
         if (show_unofficial) pUrl = pUrl + "&show_unofficial=true";
         if (show_unconfirmed) pUrl = pUrl + "&show_unconfirmed=true";
-        $.when(
+        // Abandon the requests of a previous load that is still running: they
+        // would otherwise rebuild the table after this load, hiding the data
+        // that matches the current checkboxes.
+        _dataLoadRequests.forEach(function(xhr) {
+            if (xhr && typeof xhr.abort === 'function') xhr.abort();
+        });
+        const loadId = ++_dataLoadId;
+        const requests = [
             $.ajax(exercisesUrl),
             $.ajax(pUrl),
             $.ajax(usertagsUrl)
-        ).done(function(exerciseJson, pointsJson, userTags) {
+        ];
+        _dataLoadRequests = requests;
+        $.when(requests[0], requests[1], requests[2]).done(function(exerciseJson, pointsJson, userTags) {
+            if (loadId !== _dataLoadId) {
+                // A newer load has been started while this one was running,
+                // so its response - not this one - is the one to be shown
+                return;
+            }
+            _dataLoadRequests = [];
             userTags[0].results.forEach(function(entry) {
                 if(entry.id === null) {
                     // TODO: usertags are rendered in an Aalto-specific way as there's no API to return them?
@@ -1373,6 +1576,13 @@
                  * After that, we change the display mode to trigger table values calculations etc.
                  */
                 initComplete: function() {
+                    if (loadId !== _dataLoadId) {
+                        // The translation file of this table was still being fetched when a
+                        // newer load replaced the table, so this view of the data is not the
+                        // one to present. Becoming the table of the page is left to the
+                        // callback of the load that superseded this one.
+                        return;
+                    }
                     dtVar = this.api();
                     addHeaderSearchInputs(); // need to be added when columns of all modes are still in DOM
                     for(diff in _difficulties) {
@@ -1403,7 +1613,7 @@
                  */
                 drawCallback: function( settings ) {
                     if(_activeSummaryItems.length > 0) {
-                        recreateSummaryRows();
+                        recreateSummaryRows(this.api());
                     }
                 },
                 /**
@@ -1450,30 +1660,35 @@
              * Custom search plugin for handling the range search for points columns.
              * Parsing of the search string to operator/value is offloaded to
              * parsePointsSearchVal function so it does not need to be done on each comparison
+             *
+             * The filters of DataTables belong to the page and not to a table, so loading
+             * the data again would leave the filter of the previous table behind for good.
+             * The filter is kept in a variable of its own so that the copy of the destroyed
+             * table can be removed before the new one is added.
              */
-            $.fn.dataTable.ext.search.push(
-                function(settings, data) {
-                    for(var c in colSearchVals) {
-                        var colVal = parseFloat(data[c]) || 0;
-                        var operator = colSearchVals[c][0];
-                        var searchVal = parseFloat(colSearchVals[c][1]) || 0;
+            removeSearchFilter(_pointsRangeFilter);
+            _pointsRangeFilter = function(settings, data) {
+                for(var c in colSearchVals) {
+                    var colVal = parseFloat(data[c]) || 0;
+                    var operator = colSearchVals[c][0];
+                    var searchVal = parseFloat(colSearchVals[c][1]) || 0;
 
-                        if(operator === '>') {
-                            if (colVal > searchVal) {
-                                continue;
-                            } else return false;
-                        }
-                        if(operator === '<') {
-                            if (colVal < searchVal) {
-                                continue;
-                            } else return false;
-                        }
-                        if(colVal === searchVal) continue;
-                        else return false;
+                    if(operator === '>') {
+                        if (colVal > searchVal) {
+                            continue;
+                        } else return false;
                     }
-                    return true; // if no objections, row should be included
+                    if(operator === '<') {
+                        if (colVal < searchVal) {
+                            continue;
+                        } else return false;
+                    }
+                    if(colVal === searchVal) continue;
+                    else return false;
                 }
-            );
+                return true; // if no objections, row should be included
+            };
+            $.fn.dataTable.ext.search.push(_pointsRangeFilter);
 
             // Initialize the bootstrap-multiselect plugin for module selection
             moduleSelectRef.multiselect({
@@ -1503,22 +1718,23 @@
             /**
              * Event handlers for (de)selecting all summary rows at once
              */
-            $('#summary-all').change(function() {
+            $('#summary-all').off('change.results').on('change.results', function() {
                 if($(this).prop('checked')) {
                     summaryCheckboxesRef.prop('checked', true);
                     _activeSummaryItems = ["0","1","2","3","4","5","6"];
                 } else {
                     summaryCheckboxesRef.prop('checked', false);
                     _activeSummaryItems = [];
-                    recreateSummaryRows();
+                    recreateSummaryRows(dtVar);
                 }
-                dtVar.draw();
+                // The summary values are calculated in recalculateTable, which also redraws the table
+                recalculateTable();
             });
 
             /**
              * Event handlers for summary row selection checkboxes
              */
-            $('.summary-checkbox').change(function() {
+            $('.summary-checkbox').off('change.results').on('change.results', function() {
                 _activeSummaryItems = [];
                 summaryCheckboxesRef.each(function() {
                     if($(this).prop('checked')) _activeSummaryItems.push($(this).val());
@@ -1531,36 +1747,62 @@
                     $('thead#table-heading').find('tr.summaryitem').remove();
                     $('#summary-all').prop('checked', false); // also uncheck the "All" box
                 }
-                dtVar.draw();
+                // The summary values are calculated in recalculateTable, which also redraws the table
+                recalculateTable();
             });
 
             /**
              * Show only students with submissions checkbox is handled by
-             * dynamically creating/removing this DataTables search filter.
-             * Note: if the same method is applied for more functionality in the future,
-             * we need to make sure to pop the correct plugin from the array each time.
+             * dynamically creating/removing this DataTables search filter. The filter is
+             * stored in _withSubmissionsFilter, because the filters of DataTables are shared
+             * by all of its tables: the filter of a table that has been destroyed would
+             * otherwise keep filtering the next table, too.
              */
-            $('.withsubs-checkbox').change(function() {
+            $('.withsubs-checkbox').off('change.results').on('change.results', function() {
                 if($(this).prop('checked')) {
-                    // DataTables search filter, returns true if student has submissions
-                    $.fn.dataTable.ext.search.push(
-                        function( settings, searchData ) {
-                            var subs = parseInt( searchData[5] ) || 0; // Number of submissions of student
-                            return subs > 0;
+                    if (!tableIsAlive()) {
+                        // The table is being reloaded, and the index of the column of the
+                        // submission counts can only be looked up from a table that exists
+                        return;
+                    }
+                    // The number of submissions of a student is in the hidden "Count"
+                    // column. Its index is looked up from the column definitions
+                    // instead of being hard-coded: other columns have been inserted
+                    // before it in the past, which silently made this filter drop
+                    // every student.
+                    var subsCol = -1;
+                    $.each(dtVar.settings()[0].aoColumns, function(i, col) {
+                        if (col.mData === 'Count') {
+                            subsCol = i;
+                            return false;
                         }
-                    );
+                    });
+                    // DataTables search filter, returns true if student has submissions
+                    _withSubmissionsFilter = function( settings, searchData ) {
+                        if (subsCol < 0) return true; // fail open if the column is missing
+                        var subs = Number.parseInt(searchData[subsCol], 10) || 0;
+                        return subs > 0;
+                    };
+                    $.fn.dataTable.ext.search.push(_withSubmissionsFilter);
+                    // Make a dummy search with empty string so the newly added plugin is applied
+                    dtVar.search('');
+                    recalculateTableDebounced();
                 } else {
-                    $.fn.dataTable.ext.search.pop();
+                    // The filter is removed even if the table is gone: the filters of
+                    // DataTables outlive a table, and leaving this one behind would keep
+                    // the students without submissions hidden from the next table as well.
+                    removeWithSubmissionsFilter();
+                    if (tableIsAlive()) {
+                        dtVar.search('');
+                        recalculateTableDebounced();
+                    }
                 }
-                // Make a dummy search with empty string so the newly added plugin is applied
-                dtVar.search('');
-                recalculateTableDebounced();
             });
 
             /**
              * Event listener and display logic for tag filters
              */
-            $('.filter-users button').on('click', function(event) {
+            $('.filter-users button').off('click.results').on('click.results', function(event) {
                 event.preventDefault();
                 let icon = $(this).find('i');
                 if (icon.hasClass('bi-square')) {
