@@ -1,13 +1,6 @@
-from typing import Any, Dict, Iterable, List, Optional, Set, Union
+from collections import defaultdict
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple, Union
 
-from django.db.models import (
-    Exists,
-    ExpressionWrapper,
-    F,
-    IntegerField,
-    OuterRef,
-    Q,
-)
 from django.db.models.aggregates import Count
 from django.db.models.query import QuerySet
 from rest_framework import viewsets
@@ -32,6 +25,38 @@ from ...models import Submission
 from .submission_sheet import filter_best_submissions, submissions_sheet
 from .aggregate_sheet import aggregate_sheet
 from .aggregate_points import aggregate_points
+
+
+MandatoryGroup = Tuple[int, Optional[int]]
+
+
+class PointOptions(NamedTuple):
+    """
+    The submission statuses excluded from the results and the point inclusion options
+    of the results table, parsed from the URL parameters of a request.
+    """
+    exclude_list: List[str] # Submission.STATUS
+    show_unofficial: bool
+    show_unconfirmed: bool
+
+
+class MandatoryGroupPassers(NamedTuple):
+    """
+    The students who have passed each mandatory group of exercises, as fetched by
+    `CourseResultsDataViewSet.get_mandatory_group_passers`.
+
+    The submissions of an exercise are hidden from the results of a student who has not
+    passed any exercise of its mandatory group. Instead of materializing the hidden
+    exercises of every student, which needs memory proportional to the number of students
+    times the number of exercises, this stores the students of every group and answers
+    the question of a single submission with `is_hidden`.
+    """
+    group_of_exercise: Dict[int, MandatoryGroup]
+    passed_by_group: Dict[MandatoryGroup, Set[int]]
+
+    def is_hidden(self, user_id: int, exercise_id: int) -> bool:
+        group = self.group_of_exercise.get(exercise_id)
+        return group is not None and user_id not in self.passed_by_group.get(group, ())
 
 
 class CourseSubmissionDataViewSet(NestedViewSetMixin,
@@ -363,6 +388,25 @@ class CourseResultsDataViewSet(NestedViewSetMixin,
             'exercise_id': int_or_none(request.GET.get('exercise_id')),
             'filter_for_assistant': not self.is_teacher,
        }
+
+    def get_point_options(self, request: Request) -> PointOptions:
+        """
+        Parse the point inclusion options of the results table from the URL parameters.
+
+        Unofficial and unconfirmed points are excluded by default because the results
+        table shows the valid points of the students at the given moment.
+        """
+        exclude_list = [
+            Submission.STATUS.ERROR,
+            Submission.STATUS.REJECTED,
+            Submission.STATUS.INVALIDATED,
+        ]
+        show_unofficial = request.GET.get('show_unofficial') == 'true'
+        if not show_unofficial:
+            exclude_list.append(Submission.STATUS.UNOFFICIAL)
+        show_unconfirmed = request.GET.get('show_unconfirmed') == 'true'
+        return PointOptions(exclude_list, show_unofficial, show_unconfirmed)
+
     # pylint: disable-next=arguments-differ unused-argument
     def list(self, request, version=None, course_id=None):
         profiles = self.filter_queryset(self.get_queryset())
@@ -371,7 +415,61 @@ class CourseResultsDataViewSet(NestedViewSetMixin,
     def retrieve(self, request, version=None, course_id=None, user_id=None):
         return self.serialize_profiles(request, [self.get_object()])
 
-    # pylint: disable-next=too-many-arguments
+    def get_mandatory_group_passers(
+            self,
+            ids: Iterable[int],
+            profiles: QuerySet[UserProfile],
+            ) -> MandatoryGroupPassers:
+        """
+        Return the students of the results table who have passed each mandatory group.
+
+        The submissions of an exercise are hidden if any exercise of its mandatory group
+        exists and the student has not passed any of them. A mandatory group is the set of
+        exercises sharing the module and the parent of the exercise. Asking this per
+        submission from the database makes the query of the results table quadratic in the
+        number of submissions, so here the students who have passed each group are fetched
+        with a single query per group instead.
+
+        The result stores the students per group, not the hidden exercises per student:
+        a course with a thousand students and five hundred exercises whose mandatory groups
+        nobody has passed would otherwise build half a million set entries, tens of
+        megabytes per request, even though the results table shows only a few of them.
+        """
+        mandatory_groups: Dict[MandatoryGroup, List[int]] = defaultdict(list)
+        for exercise in (
+                BaseExercise.objects
+                .filter(
+                    course_module__course_instance=self.instance,
+                    category__confirm_the_level=True,
+                )
+                .values('course_module_id', 'parent_id', 'id')):
+            group = (exercise['course_module_id'], exercise['parent_id'])
+            mandatory_groups[group].append(exercise['id'])
+
+        if not mandatory_groups: # there are no mandatory exercises at all
+            return MandatoryGroupPassers({}, {})
+
+        group_of_exercise: Dict[int, MandatoryGroup] = {}
+        for exercise in BaseExercise.objects.filter(id__in=ids).values('course_module_id', 'parent_id', 'id'):
+            group = (exercise['course_module_id'], exercise['parent_id'])
+            if group in mandatory_groups:
+                group_of_exercise[exercise['id']] = group
+
+        passed_by_group: Dict[MandatoryGroup, Set[int]] = {}
+        for group in dict.fromkeys(group_of_exercise.values()):
+            passed_by_group[group] = set(
+                Submission.objects
+                .filter(
+                    exercise__in=mandatory_groups[group],
+                    # exactly the submitters that are in the results table
+                    submitters__in=profiles,
+                )
+                .exclude_invalidated()
+                .passes()
+                .values_list('submitters__user_id', flat=True)
+            )
+        return MandatoryGroupPassers(group_of_exercise, passed_by_group)
+
     def get_submissions_query(
             self,
             ids: List[int],
@@ -379,65 +477,12 @@ class CourseResultsDataViewSet(NestedViewSetMixin,
             exclude_list: List[str], # Submission.STATUS
             revealed_ids: Iterable[int],
             show_unofficial: bool,
-            show_unconfirmed: bool,
             ) -> SubmissionQuerySet:
         query = (
             Submission.objects
             .filter(exercise__in=ids, submitters__in=profiles)
             .exclude(status__in=(exclude_list))
         )
-
-        if not show_unconfirmed:
-            # Select mandatory sibling exercises
-            need_to_confirm = (
-                BaseExercise.objects
-                .annotate(
-                    # ExpressionWrapper is needed due to https://code.djangoproject.com/ticket/31714
-                    outer_parent_id=ExpressionWrapper(
-                        OuterRef("exercise__parent_id"),
-                        output_field=IntegerField(),
-                    )
-                )
-                .filter(
-                    Q(parent_id=F("outer_parent_id"))
-                    # Exercises directly under a module have NULL parents
-                    | Q(parent_id=None, outer_parent_id=None),
-                )
-                .filter(
-                    course_module__course_instance=self.instance,
-                    category__confirm_the_level=True,
-                    course_module_id=OuterRef("exercise__course_module_id"),
-                )
-            )
-            # Select submissions that pass mandatory sibling exercises
-            confirmed = (
-                Submission.objects
-                .annotate(
-                    # ExpressionWrapper is needed due to https://code.djangoproject.com/ticket/31714
-                    outer_parent_id=ExpressionWrapper(
-                        OuterRef("exercise__parent_id"),
-                        output_field=IntegerField(),
-                    )
-                )
-                .filter(
-                    Q(exercise__parent_id=F("outer_parent_id"))
-                    # Exercises directly under a module have NULL parents
-                    | Q(exercise__parent_id=None, outer_parent_id=None),
-                )
-                .filter(
-                    submitters=OuterRef("submitters"),
-                    exercise__category__confirm_the_level=True,
-                    exercise__course_module_id=OuterRef("exercise__course_module_id"),
-                )
-                .exclude_invalidated()
-                .passes()
-            )
-            # Exclude unconfirmed submissions: a submission is unconfirmed
-            # if it has at least one mandatory exercise sibling (including the exercise itself)
-            # and none of them have been completed yet
-            query = query.filter(
-                ~Exists(need_to_confirm) | Exists(confirmed)
-            )
 
         query = (
             query
@@ -456,17 +501,21 @@ class CourseResultsDataViewSet(NestedViewSetMixin,
         ids = [e.id for e in exercises]
         points = CachedPoints(self.instance, request.user, self.is_course_staff)
         revealed_ids = get_revealed_exercise_ids(search_args, points)
-        exclude_list = [
-            Submission.STATUS.ERROR,
-            Submission.STATUS.REJECTED,
-            Submission.STATUS.INVALIDATED,
-        ]
-        show_unofficial = request.GET.get('show_unofficial') == 'true'
-        if not show_unofficial:
-            exclude_list.append(Submission.STATUS.UNOFFICIAL)
-        show_unconfirmed = request.GET.get('show_unconfirmed') == 'true'
-        aggr = self.get_submissions_query(ids, profiles, exclude_list, revealed_ids, show_unofficial, show_unconfirmed)
-        data,fields = aggregate_points(
+        options = self.get_point_options(request)
+        aggr = self.get_submissions_query(
+            ids, profiles, options.exclude_list, revealed_ids, options.show_unofficial)
+        if not options.show_unconfirmed:
+            # Exclude unconfirmed submissions: a submission is unconfirmed
+            # if it has at least one mandatory exercise sibling (including the exercise itself)
+            # and none of them have been passed by the student. Hiding works per student and
+            # exercise, so it can be done after the submissions have been aggregated.
+            passers = self.get_mandatory_group_passers(ids, profiles)
+            if passers.group_of_exercise:
+                aggr = (
+                    row for row in aggr
+                    if not passers.is_hidden(row['submitters__user_id'], row['exercise_id'])
+                )
+        data, fields = aggregate_points(
             profiles,
             self.instance.taggings.all(),
             exercises,
