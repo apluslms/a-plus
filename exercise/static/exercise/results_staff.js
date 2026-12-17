@@ -62,6 +62,22 @@
     let _activeSummaryItems = [];
 
     /**
+     * Counter identifying the newest student data request issued by
+     * loadStudentData(). Only the response of the newest request rebuilds the
+     * table. Without this, two options clicked in quick order (for instance
+     * "Include unofficial points" and "Include unconfirmed points") could both
+     * rebuild the table, and the response that happened to arrive last - not
+     * necessarily the one matching the checkboxes - would be displayed.
+     */
+    let _dataLoadId = 0;
+
+    /**
+     * The pending requests of the newest student data load, so that a newer
+     * load can abandon them instead of letting them rebuild the table later.
+     */
+    let _dataLoadRequests = [];
+
+    /**
      * Enum for _displayMode
      */
     const dm = { DIFFICULTY: 1, MODULE: 2, EXERCISE: 3 }
@@ -260,6 +276,26 @@
      * responsive.
      */
     var recalculateTableDebounced = debounce(bigColumnSearch, 500);
+
+    /**
+     * The global "Search:" box of DataTables filters the rows on its own, without
+     * going through any of the handlers of this page, which left the summary rows
+     * describing the students that had been filtered out. The summary rows are
+     * recalculated for it the same way and with the same debounce as the searches
+     * of the point columns. The input is generated (and regenerated) by DataTables,
+     * so the listener is delegated, and the table may be gone when the debounced
+     * call is made because an option that reloads the data was clicked meanwhile.
+     */
+    var recalculateAfterGlobalSearch = debounce(function() {
+        if ($.fn.dataTable.isDataTable('#table-points')) {
+            recalculateTable();
+        }
+    }, 500);
+    $(document).on('keyup input change search',
+            '#table-points_wrapper .dt-search input, #table-points_wrapper .dataTables_filter input',
+            function() {
+        recalculateAfterGlobalSearch();
+    });
 
     /**
      * Clears all search fields in column headers and DataTables internals
@@ -1193,10 +1229,20 @@
 
         // Destroy old data table if it exists
         // Also multiselects and event handlers that will be recreated
+        // Every widget is destroyed only if it actually exists: if an earlier
+        // load was superseded while it was running, it has already destroyed
+        // these, and destroying them again would throw an exception and leave
+        // the page without a table at all.
         if(dtApi !== undefined) {
-            dtApi.destroy();
-            moduleSelectRef.multiselect('destroy');
-            exerciseSelectRef.multiselect('destroy');
+            if ($.fn.dataTable.isDataTable('#table-points')) {
+                dtApi.destroy();
+            }
+            if (moduleSelectRef.data('multiselect')) {
+                moduleSelectRef.multiselect('destroy');
+            }
+            if (exerciseSelectRef.data('multiselect')) {
+                exerciseSelectRef.multiselect('destroy');
+            }
             moduleSelectRef.find('option').remove();
             exerciseSelectRef.find('option').remove();
             pointsTableRef.find('tr').remove();
@@ -1207,11 +1253,26 @@
         if (!ignore_last_grading_mode) pUrl = pointsUrl;
         if (show_unofficial) pUrl = pUrl + "&show_unofficial=true";
         if (show_unconfirmed) pUrl = pUrl + "&show_unconfirmed=true";
-        $.when(
+        // Abandon the requests of a previous load that is still running: they
+        // would otherwise rebuild the table after this load, hiding the data
+        // that matches the current checkboxes.
+        _dataLoadRequests.forEach(function(xhr) {
+            if (xhr && typeof xhr.abort === 'function') xhr.abort();
+        });
+        const loadId = ++_dataLoadId;
+        const requests = [
             $.ajax(exercisesUrl),
             $.ajax(pUrl),
             $.ajax(usertagsUrl)
-        ).done(function(exerciseJson, pointsJson, userTags) {
+        ];
+        _dataLoadRequests = requests;
+        $.when(requests[0], requests[1], requests[2]).done(function(exerciseJson, pointsJson, userTags) {
+            if (loadId !== _dataLoadId) {
+                // A newer load has been started while this one was running,
+                // so its response - not this one - is the one to be shown
+                return;
+            }
+            _dataLoadRequests = [];
             userTags[0].results.forEach(function(entry) {
                 if(entry.id === null) {
                     // TODO: usertags are rendered in an Aalto-specific way as there's no API to return them?
@@ -1602,10 +1663,23 @@
              */
             $('.withsubs-checkbox').change(function() {
                 if($(this).prop('checked')) {
+                    // The number of submissions of a student is in the hidden "Count"
+                    // column. Its index is looked up from the column definitions
+                    // instead of being hard-coded: other columns have been inserted
+                    // before it in the past, which silently made this filter drop
+                    // every student.
+                    var subsCol = -1;
+                    $.each(dtVar.settings()[0].aoColumns, function(i, col) {
+                        if (col.mData === 'Count') {
+                            subsCol = i;
+                            return false;
+                        }
+                    });
                     // DataTables search filter, returns true if student has submissions
                     $.fn.dataTable.ext.search.push(
                         function( settings, searchData ) {
-                            var subs = parseInt( searchData[5] ) || 0; // Number of submissions of student
+                            if (subsCol < 0) return true; // fail open if the column is missing
+                            var subs = Number.parseInt(searchData[subsCol], 10) || 0;
                             return subs > 0;
                         }
                     );
