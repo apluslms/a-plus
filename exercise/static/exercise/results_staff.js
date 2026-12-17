@@ -376,6 +376,39 @@
         var pointsModuleTotal = [];
 
         /**
+         * The summary rows the user has selected. The values calculated below are used
+         * only by these rows (and by the averages derived from them), so nothing is
+         * calculated for a row that is not shown. A summary row is recalculated also
+         * when it is selected, so a value never goes stale.
+         */
+        const shownSummaries = {};
+        for(var s in summaries) {
+            shownSummaries[s] = _activeSummaryItems.includes(String(summaries[s].ROW));
+        }
+        // The submission counts of an exercise are needed by these rows only:
+        const calcSubSums = shownSummaries[sv.TOTAL_SUBS] || shownSummaries[sv.AVG_SUBS_PER_STUD];
+        // The points of an exercise are needed by these rows only:
+        const calcPointSums = shownSummaries[sv.AVG_PTS_PER_STUD];
+        // These rows need the list of the students that have submissions:
+        const calcStudentsWithSubs = shownSummaries[sv.STUDS_WITH_SUBS]
+            || shownSummaries[sv.AVG_SUBS_PER_STUD] || shownSummaries[sv.AVG_PTS_PER_STUD];
+        // This row needs the list of the students that have received the maximum points:
+        const calcStudentsWithMax = shownSummaries[sv.STUDS_WITH_MAX_POINTS];
+        // Reading a column of the table materializes the value of every student, so the
+        // columns are read once per exercise and only when their values are required.
+        // The module columns always show the total points of each student in the module.
+        const readSubsColumn = calcSubSums || calcStudentsWithSubs;
+        const readPointsColumn = calcPointSums || calcStudentsWithMax || _displayMode === dm.MODULE;
+        /**
+         * The student ids of the rows that pass the current filters, in the same order as
+         * the filtered column data. Reading the whole student id column per row would make
+         * the calculation quadratic in the number of students.
+         */
+        const filteredStudentIds = (calcStudentsWithSubs || calcStudentsWithMax)
+            ? dtVar.column(0, {search: 'applied'}).data()
+            : null;
+
+        /**
          * Initialize arrays to store total summaries. Some summaries need to keep
          * track of unique students, and are therefore initialized as arrays.
          */
@@ -480,34 +513,40 @@
                                 var maxPoints = _exercises[moduleIdx].exercises[exerciseIdx].max_points;
 
                                 /**
-                                 * Calculate a sum of submission count column
-                                 * (excluding rows filtered out by searching for string/tag).
-                                 * Note, that this column is always hidden in the datatable and used for calculations only
+                                 * The submission count column and the points column of this exercise,
+                                 * excluding the rows filtered out by searching for string/tag. Both
+                                 * columns are read from the datatable at most once here and reused for
+                                 * all the sums and filters of this exercise. Note, that the submission
+                                 * count column is always hidden in the datatable and used for
+                                 * calculations only.
                                  */
-                                var totalSubs = dtVar.column(exIdx - 1, {search: 'applied'}).data().sum();
+                                const subsColumn = readSubsColumn
+                                    ? dtVar.column(exIdx - 1, {search: 'applied'}).data()
+                                    : null;
+                                const pointsColumn = readPointsColumn
+                                    ? dtVar.column(exIdx, {search: 'applied'}).data()
+                                    : null;
+
+                                // A sum of the submission count column of this exercise
+                                var totalSubs = subsColumn ? subsColumn.sum() : 0;
+
+                                // A sum of the total points column of this exercise
+                                var totalPoints = pointsColumn ? pointsColumn.sum() : 0;
 
                                 /**
-                                 * Calculate a sum of total points column
-                                 * (excluding rows filtered out by searching for string/tag).
-                                 */
-                                var totalPoints = dtVar.column(exIdx, {search: 'applied'}).data().sum();
-
-                                /**
-                                 * Filter the visible student rows with submission count > 0.
-                                 * Save these students into an array studentsWithSubs
-                                 * and the amount (array length) to numStudentsWithSubs
+                                 * The visible students with submission count > 0, saved into an array
+                                 * studentsWithSubs, and the amount to numStudentsWithSubs
                                  */
                                 let studentsWithSubs = [];
-                                const numStudentsWithSubs = dtVar
-                                    .column(exIdx - 1, {search: 'applied'})
-                                    .data()
-                                    .filter( function ( value, index ) {
-                                        if(value > 0) {
-                                            studentsWithSubs.push(dtVar.column(0).data()[index]);
-                                            return true;
-                                        } else return false;
+                                let numStudentsWithSubs = 0;
+                                if (subsColumn !== null && calcStudentsWithSubs) {
+                                    for (let i = 0; i < subsColumn.length; i++) {
+                                        if (subsColumn[i] > 0) {
+                                            studentsWithSubs.push(filteredStudentIds[i]);
+                                        }
                                     }
-                                ).length;
+                                    numStudentsWithSubs = studentsWithSubs.length;
+                                }
 
                                 /**
                                  * Calculate the submission averages based on the previous filtering operations
@@ -525,21 +564,23 @@
                                 }
 
                                 /**
-                                 * Filter visible student rows and compare each with the maximum points
-                                 * from this exercise. Add matching students to maxPointsStudents array.
+                                 * The visible students who received exactly the maximum points of this
+                                 * exercise, saved into maxPointsStudents array. maxPointsStudentsSet is
+                                 * the same set for fast lookups when intersecting with other sets of
+                                 * students.
                                  */
                                 let maxPointsStudents = [];
+                                const maxPointsStudentsSet = new Set();
                                 if(maxPoints > 0) {
-                                    studentsWithMaxPoints = dtVar
-                                        .column(exIdx, {search: 'applied'})
-                                        .data()
-                                        .filter( function ( value, index ) {
-                                            if(value === maxPoints) {
-                                                maxPointsStudents.push(dtVar.column(0).data()[index]);
-                                                return true;
-                                            } else return false;
+                                    if(calcStudentsWithMax) {
+                                        for (let i = 0; i < pointsColumn.length; i++) {
+                                            if (pointsColumn[i] === maxPoints) {
+                                                maxPointsStudents.push(filteredStudentIds[i]);
+                                                maxPointsStudentsSet.add(filteredStudentIds[i]);
+                                            }
                                         }
-                                    );
+                                    }
+                                    studentsWithMaxPoints = maxPointsStudents;
                                 } else {
                                     studentsWithMaxPoints = [];
                                     // If no max points in this exercise, no max points for the module, either
@@ -570,11 +611,10 @@
 
                                     // First assignment for a module
                                     if(!moduleScores.length) {
-                                        moduleScores = dtVar.column(exIdx, {search: 'applied'})
-                                        .data();
+                                        moduleScores = pointsColumn;
                                     } else {
                                         // If we already have points from exercises of this module, sum points by student
-                                        var sum = dtVar.column(exIdx, {search: 'applied'}).data()
+                                        var sum = pointsColumn
                                         .map(function (num, idx) {
                                             return num + moduleScores[idx];
                                         });
@@ -590,9 +630,14 @@
 
                                     // Only count distinct students for the module stats
                                     if(studentsWithSubs.length > 0) {
+                                        // The set holds the students already added to this union, because searching the
+                                        // array per student would make the calculation quadratic in the number of students.
+                                        const union = mSummaries[sv.STUDS_WITH_SUBS][modId];
+                                        const added = union.added || (union.added = new Set(union));
                                         studentsWithSubs.forEach(value => {
-                                            if(!mSummaries[sv.STUDS_WITH_SUBS][modId].includes(value)) {
-                                                mSummaries[sv.STUDS_WITH_SUBS][modId].push(value);
+                                            if(!added.has(value)) {
+                                                added.add(value);
+                                                union.push(value);
                                             }
                                         });
                                     }
@@ -615,7 +660,7 @@
                                             if(maxPointsStudents.length > 0) {
                                                 // Remove any students from the existing list who don't have max points from this exercise
                                                 var intersectionArray = mSummaries[sv.STUDS_WITH_MAX_POINTS][modId].filter(function(n) {
-                                                    return maxPointsStudents.indexOf(n) !== -1;
+                                                    return maxPointsStudentsSet.has(n);
                                                 });
                                                 mSummaries[sv.STUDS_WITH_MAX_POINTS][modId] = intersectionArray;
                                             } else {
@@ -660,7 +705,7 @@
                                             if(maxPointsStudents.length > 0) {
                                                 // Remove any students from the existing list who don't have max points from this exercise
                                                 var intersectionArray = dSummaries[sv.STUDS_WITH_MAX_POINTS][exDifficulty].filter(function(n) {
-                                                    return maxPointsStudents.indexOf(n) !== -1;
+                                                    return maxPointsStudentsSet.has(n);
                                                 });
                                                 dSummaries[sv.STUDS_WITH_MAX_POINTS][exDifficulty] = intersectionArray;
                                             } else {
@@ -672,9 +717,14 @@
 
                                     // Students with submissions: create union of all distinct students
                                     if(studentsWithSubs.length > 0) {
+                                        // The set holds the students already added to this union, because searching the
+                                        // array per student would make the calculation quadratic in the number of students.
+                                        const union = dSummaries[sv.STUDS_WITH_SUBS][exDifficulty];
+                                        const added = union.added || (union.added = new Set(union));
                                         studentsWithSubs.forEach(value => {
-                                            if(!dSummaries[sv.STUDS_WITH_SUBS][exDifficulty].includes(value)) {
-                                                dSummaries[sv.STUDS_WITH_SUBS][exDifficulty].push(value);
+                                            if(!added.has(value)) {
+                                                added.add(value);
+                                                union.push(value);
                                             }
                                         });
                                     }
@@ -691,9 +741,14 @@
                                     tSummaries[sv.STUDS_WITH_SUBS] = [];
                                 }
                                 if(studentsWithSubs.length > 0) {
+                                    // The set holds the students already added to this union, because searching the
+                                    // array per student would make the calculation quadratic in the number of students.
+                                    const union = tSummaries[sv.STUDS_WITH_SUBS];
+                                    const added = union.added || (union.added = new Set(union));
                                     studentsWithSubs.forEach(value => {
-                                        if(!tSummaries[sv.STUDS_WITH_SUBS].includes(value)) {
-                                            tSummaries[sv.STUDS_WITH_SUBS].push(value);
+                                        if(!added.has(value)) {
+                                            added.add(value);
+                                            union.push(value);
                                         }
                                     });
                                 }
@@ -837,6 +892,10 @@
         /**
          * Put the calculated totals in place to datatable, regardless of mode
          */
+        const componentCols = dtVar.columns('.' + dmRev[_displayMode])[0];
+        // Number of students matching the current filters, used as the denominator of the
+        // percentages of the student count summaries
+        const visibleStudentCount = dtVar.rows({search: 'applied'})[0].length;
         for(var s in summaries) {
             if(summaries[s]["INITVAL"] === 0) {
                 if(tSummaries[s] === undefined) tSummaries[s] = 0;
@@ -858,19 +917,18 @@
             /**
              * Calculate percentages of total for the summary columns
              */
-            const componentCols = dtVar.columns('.' + dmRev[_displayMode]);
-            for(var c in componentCols[0]) {
-                const compVal = summArray[s][componentCols[0][c]];
+            for(var c in componentCols) {
+                const compVal = summArray[s][componentCols[c]];
                 let totalVal;
                 if(s === sv.STUDS_WITH_MAX_POINTS || s === sv.STUDS_WITH_SUBS) {
-                    totalVal = dtVar.rows({search: 'applied'})[0].length;
+                    totalVal = visibleStudentCount;
                 } else {
                     totalVal = summArray[s][TOTAL_COL_ID];
                 }
                 const ratio = totalVal > 0 ? parseFloat(compVal * 100 / totalVal).toFixed(2) : 0;
                 //console.log(ratio);
                 if(ratio > 0) {
-                    summArray[s][componentCols[0][c]] = compVal + '<div class="ratio">' + ratio + '</div>';
+                    summArray[s][componentCols[c]] = compVal + '<div class="ratio">' + ratio + '</div>';
                 }
             };
         }
@@ -1512,7 +1570,8 @@
                     _activeSummaryItems = [];
                     recreateSummaryRows();
                 }
-                dtVar.draw();
+                // The summary values are calculated in recalculateTable, which also redraws the table
+                recalculateTable();
             });
 
             /**
@@ -1531,7 +1590,8 @@
                     $('thead#table-heading').find('tr.summaryitem').remove();
                     $('#summary-all').prop('checked', false); // also uncheck the "All" box
                 }
-                dtVar.draw();
+                // The summary values are calculated in recalculateTable, which also redraws the table
+                recalculateTable();
             });
 
             /**
