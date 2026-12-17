@@ -11,7 +11,7 @@ TINY_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z
 def open_active_elements_chapter(page: Page):
     login(page, "student", "student")
     navigate_to_default_course(page)
-    page.get_by_role("link", name="16.1 Active elements").first.click()
+    page.get_by_role("link", name="17.1 Active elements").first.click()
     # The minimal active element: an input that echoes its value into the output.
     output = page.locator("#chapter-exercise-1")
     expect(output.locator(".ae_result")).to_be_attached()
