@@ -475,13 +475,23 @@ class NextUnassessedSubmitterView(ExerciseBaseView, BaseRedirectView):
             except ValueError:
                 previous_submitter_id = None
 
+        previous_submitter_ids = {previous_submitter_id}
+        try:
+            previous_submission_id = int(request.GET.get('prev_submission'))
+        except (TypeError, ValueError):
+            previous_submission_id = None
+
+        if previous_submission_id is not None:
+            previous_submitter_ids.update(
+                self.exercise.submissions.filter(id=previous_submission_id).values_list('submitters__id', flat=True)
+            )
+
         # If user moved on to the next submitter without assessing the previous submitter, skip the current submitter
-        if previous_submitter_id == submitter.id:
-            skipped_submitters = request.session.get('manual_assessment_skipped_submitters', [])
-            if submitter.id not in skipped_submitters:
-                # Save the skipped submitter to the session
-                skipped_submitters.append(submitter.id)
-                request.session['manual_assessment_skipped_submitters'] = skipped_submitters
+        if submitter.id in previous_submitter_ids:
+            skipped_submitters.extend(
+                unskipped_and_unassessed_submitters.filter(id__in=previous_submitter_ids).values_list('id', flat=True)
+            )
+            request.session['manual_assessment_skipped_submitters'] = skipped_submitters
             return self.redirect(self.exercise.get_url('submission-next-unassessed'))
 
         # Find the submitter's best submission using the cache

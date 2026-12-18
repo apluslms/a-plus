@@ -3,6 +3,7 @@ import threading
 import urllib
 from datetime import datetime, timedelta
 from fractions import Fraction
+from html.parser import HTMLParser
 from unittest.mock import MagicMock, Mock, patch
 
 from django.conf import settings
@@ -3283,6 +3284,15 @@ class ExerciseTest(ExerciseTestBase):
         user2_submission.grader = None
         user2_submission.save()
 
+        self.assertEqual(
+            exercise.get_url('submission-next-unassessed'),
+            get_url_user_id(f"?prev={self.user2.userprofile.id}"),
+        )
+        self.assertEqual(user_submission.id, get_url_user_id())
+        session = self.client.session
+        del session['manual_assessment_skipped_submitters']
+        session.save()
+
         # create a submission for user so the newest submission was made by user again and not user2
         user_earlier_submission = create_submission(self.user.userprofile, self.yesterday - timedelta(days=2))
 
@@ -3314,6 +3324,112 @@ class ExerciseTest(ExerciseTestBase):
         user2_submission.grader = self.teacher.userprofile
         user2_submission.save()
         self.assertEqual(exercise.get_submission_list_url(), get_url_user_id())
+
+    def test_next_unassessed_submitter_skips_group_submission(self):
+        exercise = BaseExercise.objects.create(
+            order=10,
+            name="Unassessed Group Exercise",
+            course_module=self.course_module,
+            category=self.learning_object_category,
+            url="unassessed-groups",
+        )
+        group_submission = Submission.objects.create(exercise=exercise)
+        group_submission.submitters.add(self.user.userprofile, self.user2.userprofile)
+        group_submission.submission_time = self.yesterday
+        group_submission.save()
+
+        next_user = User.objects.create(username="next-user")
+        next_partner = User.objects.create(username="next-partner")
+        next_submission = Submission.objects.create(exercise=exercise)
+        next_submission.submitters.add(next_user.userprofile, next_partner.userprofile)
+        next_submission.submission_time = self.today
+        next_submission.save()
+
+        self.client.force_login(self.teacher)
+        next_url = exercise.get_url('submission-next-unassessed')
+        response = self.client.get(next_url, follow=True)
+        self.assertEqual(response.request['PATH_INFO'], group_submission.get_inspect_url())
+
+        class NextLinkParser(HTMLParser):
+            href = None
+
+            def handle_starttag(self, tag, attrs):
+                href = dict(attrs).get('href', '')
+                if tag == 'a' and href.startswith(f'{next_url}?prev='):
+                    self.href = href
+
+        def next_link(page):
+            parser = NextLinkParser()
+            parser.feed(page.content.decode())
+            self.assertIsNotNone(parser.href)
+            return parser.href
+
+        response = self.client.get(next_link(response), follow=True)
+        self.assertEqual(response.request['PATH_INFO'], next_submission.get_inspect_url())
+        self.assertEqual(
+            set(self.client.session['manual_assessment_skipped_submitters']),
+            {self.user.userprofile.id, self.user2.userprofile.id},
+        )
+        self.assertTrue(self.client.session['manually_assessed_counter'].startswith('3 / 4 (75%)'))
+
+        response = self.client.get(next_link(response), follow=True)
+        self.assertEqual(response.request['PATH_INFO'], group_submission.get_inspect_url())
+        self.assertEqual(self.client.session['manual_assessment_skipped_submitters'], [])
+
+        assessment_data = {
+            'points': 0,
+            'mark_as_final': False,
+            'assistant_feedback': '',
+            'feedback': '',
+        }
+        response = self.client.post(group_submission.get_inspect_url(), assessment_data, follow=True)
+        group_submission.refresh_from_db()
+        self.assertEqual(group_submission.grader, self.teacher.userprofile)
+        response = self.client.get(next_link(response), follow=True)
+        self.assertEqual(response.request['PATH_INFO'], next_submission.get_inspect_url())
+        self.assertEqual(self.client.session['manual_assessment_skipped_submitters'], [])
+
+        response = self.client.post(next_submission.get_inspect_url(), assessment_data, follow=True)
+        next_submission.refresh_from_db()
+        self.assertEqual(next_submission.grader, self.teacher.userprofile)
+        response = self.client.get(next_link(response), follow=True)
+        self.assertEqual(response.request['PATH_INFO'], exercise.get_submission_list_url())
+
+    def test_next_unassessed_submitter_skips_only_unassessed_group_members(self):
+        exercise = BaseExercise.objects.create(
+            name="Partially Assessed Group Exercise",
+            course_module=self.course_module,
+            category=self.learning_object_category,
+            url="partially-assessed-groups",
+        )
+        assessed_submission = Submission.objects.create(exercise=exercise, grader=self.teacher.userprofile)
+        assessed_submission.submitters.add(self.user.userprofile)
+        assessed_submission.submission_time = self.yesterday - timedelta(days=1)
+        assessed_submission.save()
+
+        group_submission = Submission.objects.create(exercise=exercise)
+        group_submission.submitters.add(self.user.userprofile, self.user2.userprofile)
+        group_submission.submission_time = self.yesterday
+        group_submission.save()
+
+        next_user = User.objects.create(username="next-user")
+        next_submission = Submission.objects.create(exercise=exercise)
+        next_submission.submitters.add(next_user.userprofile)
+        next_submission.submission_time = self.today
+        next_submission.save()
+
+        self.client.force_login(self.teacher)
+        next_url = exercise.get_url('submission-next-unassessed')
+        response = self.client.get(next_url, follow=True)
+        self.assertEqual(response.request['PATH_INFO'], group_submission.get_inspect_url())
+        self.assertEqual(group_submission.submitters.first(), self.user.userprofile)
+
+        response = self.client.get(next_url, {
+            'prev': self.user.userprofile.id,
+            'prev_submission': group_submission.id,
+        }, follow=True)
+        self.assertEqual(response.request['PATH_INFO'], next_submission.get_inspect_url())
+        self.assertEqual(self.client.session['manual_assessment_skipped_submitters'], [self.user2.userprofile.id])
 
 
 @skipUnlessDBFeature('has_select_for_update')

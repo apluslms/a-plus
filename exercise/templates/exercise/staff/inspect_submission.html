@@ -57,7 +57,7 @@
 
 		<div class="col-md-9">
 			<div>
-				<a href="{{ exercise|url:'submission-next-unassessed' }}?prev={{ submission.submitters.all.first.id }}" class="float-end">
+				<a href="{{ exercise|url:'submission-next-unassessed' }}?prev={{ submission.submitters.all.first.id }}&amp;prev_submission={{ submission.id }}" class="float-end">
 					{% translate "ASSESS_NEXT_SUBMITTER_MANUALLY" %}
 					{{ request.session.manually_assessed_counter }}
 					<i class="bi bi-chevron-double-right" aria-hidden="true"></i>
