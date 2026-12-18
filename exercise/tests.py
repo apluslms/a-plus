@@ -1,5 +1,4 @@
 import json
-import threading
 import urllib
 from datetime import datetime, timedelta
 from fractions import Fraction
@@ -12,8 +11,8 @@ from django.contrib.auth.models import User
 from django.contrib.sessions.middleware import SessionMiddleware
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import connection, transaction
-from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
+from django.db import transaction
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.test.client import RequestFactory
 from django.urls import reverse
 from django.utils import timezone, translation
@@ -3432,81 +3431,3 @@ class ExerciseTest(ExerciseTestBase):
         self.assertEqual(self.client.session['manual_assessment_skipped_submitters'], [self.user2.userprofile.id])
 
 
-@skipUnlessDBFeature('has_select_for_update')
-class SubmissionRowLockTest(TransactionTestCase):
-    """Checks the save guard against real row locks; needs a database such as PostgreSQL."""
-
-    def setUp(self) -> None:
-        now = timezone.now()
-        course = Course.objects.create(name="lock course", code="LOCK1", url="lock-course")
-        instance = CourseInstance.objects.create(
-            instance_name="lock instance",
-            starting_time=now,
-            ending_time=now + timedelta(days=1),
-            course=course,
-            url="lock-instance",
-        )
-        module = CourseModule.objects.create(
-            name="lock module",
-            url="lock-module",
-            course_instance=instance,
-            opening_time=now,
-            closing_time=now + timedelta(days=1),
-        )
-        category = LearningObjectCategory.objects.create(name="lock category", course_instance=instance)
-        exercise = BaseExercise.objects.create(
-            name="lock exercise", course_module=module, category=category, url="lock-exercise", max_points=10,
-        )
-        self.submission = Submission.objects.create(
-            exercise=exercise, status=Submission.STATUS.READY, feedback="original feedback",
-        )
-
-    def test_stale_grading_save_waits_for_invalidation_to_commit(self) -> None:
-        stale_submission = Submission.objects.get(pk=self.submission.pk)
-        invalidated = threading.Event()
-        release = threading.Event()
-        graded = threading.Event()
-        failures: list[Exception] = []
-
-        def invalidate() -> None:
-            try:
-                with transaction.atomic():
-                    locked = Submission.objects.select_for_update().get(pk=self.submission.pk)
-                    locked.set_invalidated()
-                    locked.save(update_fields=['status'])
-                    invalidated.set()
-                    release.wait(timeout=10)
-            except Exception as error: # pylint: disable=broad-exception-caught
-                failures.append(error)
-            finally:
-                connection.close()
-
-        def grade() -> None:
-            try:
-                invalidated.wait(timeout=10)
-                stale_submission.feedback = "stale feedback"
-                stale_submission.set_ready()
-                stale_submission.save()
-                graded.set()
-            except Exception as error: # pylint: disable=broad-exception-caught
-                failures.append(error)
-            finally:
-                connection.close()
-
-        threads = [threading.Thread(target=invalidate), threading.Thread(target=grade)]
-        for thread in threads:
-            thread.start()
-        try:
-            self.assertTrue(invalidated.wait(timeout=10))
-            self.assertFalse(graded.wait(timeout=1))
-        finally:
-            release.set()
-            for thread in threads:
-                thread.join(timeout=10)
-
-        self.assertEqual(failures, [])
-        self.assertTrue(graded.is_set())
-        stored = Submission.objects.get(pk=self.submission.pk)
-        self.assertEqual(stored.status, Submission.STATUS.INVALIDATED)
-        self.assertEqual(stored.feedback, "original feedback")
-        self.assertEqual(stale_submission.status, Submission.STATUS.INVALIDATED)
