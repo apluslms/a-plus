@@ -20,10 +20,11 @@ from django.utils.datastructures import MultiValueDict
 from rest_framework.test import APIClient
 
 from course.models import Course, CourseInstance, CourseHook, CourseModule, \
-    LearningObjectCategory, SubmissionTag
+    LearningObjectCategory, SubmissionTag, UserTag, UserTagging
 from deviations.models import DeadlineRuleDeviation, \
     MaxSubmissionsRuleDeviation
 from exercise.async_views import _post_async_submission
+from exercise.api.csv.aggregate_points import aggregate_points
 from exercise.cache.points import ExercisePoints
 from exercise.exercise_models import build_upload_dir
 from exercise.exercisecollection_models import ExerciseCollection
@@ -3429,3 +3430,127 @@ class ExerciseTest(ExerciseTestBase):
         }, follow=True)
         self.assertEqual(response.request['PATH_INFO'], next_submission.get_inspect_url())
         self.assertEqual(self.client.session['manual_assessment_skipped_submitters'], [self.user2.userprofile.id])
+
+
+class AggregatePointsTaggingsTest(ExerciseTestBase):
+    """
+    The student taggings are grouped per student once when the aggregated results
+    table is built. These tests lock down the resulting Tags column, because the
+    aggregation of taggings is done in Python instead of in a query.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.tag1 = UserTag(name="Tag one", course_instance=cls.course_instance, color="#000000")
+        cls.tag2 = UserTag(name="Tag two", course_instance=cls.course_instance, color="#000000")
+        UserTag.objects.bulk_create([cls.tag1, cls.tag2])
+        cls.internal_user = User.objects.create(
+            username="aggr_internal", first_name="In", last_name="Ternal")
+        cls.internal_profile = cls.internal_user.userprofile
+        cls.internal_profile.organization = settings.LOCAL_ORGANIZATION
+        cls.internal_profile.save()
+        cls.external_user = User.objects.create(
+            username="aggr_external", first_name="Ex", last_name="Ternal")
+        cls.external_profile = cls.external_user.userprofile
+        cls.external_profile.organization = "mooc.fi"
+        cls.external_profile.save()
+        cls.no_tag_user = User.objects.create(
+            username="aggr_notags", first_name="No", last_name="Tags")
+        cls.no_tag_profile = cls.no_tag_user.userprofile
+        cls.no_tag_profile.organization = settings.LOCAL_ORGANIZATION
+        cls.no_tag_profile.save()
+        UserTagging.objects.bulk_create([
+            UserTagging(tag=cls.tag1, user=cls.internal_profile, course_instance=cls.course_instance),
+            UserTagging(tag=cls.tag2, user=cls.internal_profile, course_instance=cls.course_instance),
+            UserTagging(tag=cls.tag2, user=cls.external_profile, course_instance=cls.course_instance),
+        ])
+        cls.untagged_profiles = []
+        for index in range(10):
+            untagged_user = User.objects.create(
+                username=f"aggr_untagged{index}", first_name="Unt", last_name=f"Agged{index}")
+            untagged_profile = untagged_user.userprofile
+            untagged_profile.organization = settings.LOCAL_ORGANIZATION
+            untagged_profile.save()
+            cls.untagged_profiles.append(untagged_profile)
+        cls.tagged_profiles = [cls.internal_profile, cls.external_profile, cls.no_tag_profile]
+        cls.profiles = cls.tagged_profiles + cls.untagged_profiles
+
+    def _tags_of(self, sheet, profile):
+        for row in sheet:
+            if row['UserID'] == profile.user.id:
+                return row['Tags'].split('|')
+        self.fail(f"profile {profile.id} is missing from the aggregated results")
+
+    def test_tags_are_attached_to_the_right_students(self):
+        sheet, _ = aggregate_points(self.profiles, self.course_instance.taggings, [], [])
+        internal, external, no_tags = (
+            self._tags_of(sheet, p) for p in self.tagged_profiles)
+        self.assertEqual(internal, [settings.INTERNAL_USER_LABEL.lower(), str(self.tag1.id), str(self.tag2.id)])
+        self.assertEqual(external, [settings.EXTERNAL_USER_LABEL.lower(), str(self.tag2.id)])
+        self.assertEqual(no_tags, [settings.INTERNAL_USER_LABEL.lower()])
+
+    def test_taggings_of_other_course_instance_are_not_included(self):
+        other_instance = CourseInstance.objects.create(
+            instance_name="Aggr other",
+            starting_time=self.today,
+            ending_time=self.three_days_from_now,
+            course=self.course,
+            url="aggr-other",
+        )
+        other_tag = UserTag.objects.bulk_create([UserTag(
+            name="Other instance tag", course_instance=other_instance, color="#000000")])[0]
+        UserTagging.objects.create(
+            tag=other_tag, user=self.internal_profile, course_instance=other_instance)
+        sheet, _ = aggregate_points(self.tagged_profiles, self.course_instance.taggings, [], [])
+        self.assertNotIn(str(other_tag.id), self._tags_of(sheet, self.internal_profile))
+
+    def test_each_tagging_row_is_read_once(self):
+        # Building the table must not walk through all taggings per student, so the
+        # rows of students who have no tags at all are examined a linear number of
+        # times. This is not about the number of queries: walking a prefetched list
+        # per student is just as quadratic.
+        profiles = self.profiles
+        rows = []
+
+        class CountedTagging(dict):
+            def __getitem__(self, key):
+                type(self).reads += 1
+                return dict.__getitem__(self, key)
+
+        CountedTagging.reads = 0
+        # Many taggings belong to students who are not in the table at all
+        for index in range(50):
+            rows.append(CountedTagging({'user_id': 900000 + index, 'tag_id': self.tag1.id}))
+        rows.append(CountedTagging({'user_id': self.internal_profile.id, 'tag_id': self.tag1.id}))
+        rows.append(CountedTagging({'user_id': self.internal_profile.id, 'tag_id': self.tag2.id}))
+        rows.append(CountedTagging({'user_id': self.external_profile.id, 'tag_id': self.tag2.id}))
+
+        class PrefetchedTaggings:
+            def __init__(self, values):
+                self.values_rows = values
+                self.fetches = 0
+
+            def all(self):
+                return self
+
+            def values(self, *_fields):
+                self.fetches += 1
+                if self.fetches > 1:
+                    raise AssertionError("taggings were fetched from the database more than once")
+                return iter(self.values_rows)
+
+        taggings = PrefetchedTaggings(rows)
+        sheet, _ = aggregate_points(profiles, taggings, [], [])
+        self.assertEqual(taggings.fetches, 1)
+        self.assertLessEqual(
+            CountedTagging.reads,
+            3 * len(rows) + len(profiles),
+            "every tagging row seems to be examined for each student",
+        )
+        self.assertEqual(
+            self._tags_of(sheet, self.internal_profile),
+            [settings.INTERNAL_USER_LABEL.lower(), str(self.tag1.id), str(self.tag2.id)])
+        self.assertEqual(
+            self._tags_of(sheet, self.external_profile),
+            [settings.EXTERNAL_USER_LABEL.lower(), str(self.tag2.id)])
