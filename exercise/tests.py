@@ -3429,5 +3429,3 @@ class ExerciseTest(ExerciseTestBase):
         }, follow=True)
         self.assertEqual(response.request['PATH_INFO'], next_submission.get_inspect_url())
         self.assertEqual(self.client.session['manual_assessment_skipped_submitters'], [self.user2.userprofile.id])
-
-
