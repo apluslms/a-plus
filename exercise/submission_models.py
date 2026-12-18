@@ -73,6 +73,10 @@ class SubmissionQuerySet(models.QuerySet):
 
         If `include_unofficial` is `False`, only the submissions with status
         `READY` are included. Otherwise, `READY` and `UNOFFICIAL` are included.
+
+        The queryset is queried once before the annotation to find out whether any
+        of the exercises is graded in the LAST mode, which adds one query more than
+        `annotate_best_submitter_points` has.
         """
         # Building a case expression for calculating the total points. There
         # are 4 cases:
@@ -110,20 +114,28 @@ class SubmissionQuerySet(models.QuerySet):
                 then=models.F('forced_points'),
             )
         )
-        cases.append(
-            models.When(
+        # The grade of the latest submission of an exercise graded in the LAST mode can only
+        # be fetched with a subquery that runs separately for every row. It is added only if
+        # the submissions of the queryset actually include such an exercise, because the
+        # database does not skip the subquery of a condition that never matches, and one run
+        # per submission row easily makes the whole query take seconds in a large course.
+        if self.filter(
                 exercise__grading_mode=exercise_models.BaseExercise.GRADING_MODE.LAST,
-                then=models.Subquery(
-                    self.filter(
-                        exercise=models.OuterRef('exercise_id'),
-                        submitters=models.OuterRef('submitters__id'),
-                        status__in=statuses,
-                    )
-                    .order_by('-submission_time')
-                    .values('grade')[:1]
-                ),
+                ).exists():
+            cases.append(
+                models.When(
+                    exercise__grading_mode=exercise_models.BaseExercise.GRADING_MODE.LAST,
+                    then=models.Subquery(
+                        self.filter(
+                            exercise=models.OuterRef('exercise_id'),
+                            submitters=models.OuterRef('submitters__id'),
+                            status__in=statuses,
+                        )
+                        .order_by('-submission_time')
+                        .values('grade')[:1]
+                    ),
+                )
             )
-        )
         return (
             self.alias(
                 forced_points=models.Max(

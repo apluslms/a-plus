@@ -1,7 +1,9 @@
 from datetime import timedelta
 
 from django.conf import settings
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.contrib.auth.models import User
 from django.utils import timezone
 
@@ -16,6 +18,7 @@ from .submission_sheet import filter_best_submissions
 from .views import CourseResultsDataViewSet
 
 
+# pylint: disable-next=too-many-arguments
 def results_rows(
         view: CourseResultsDataViewSet,
         ids: list[int],
@@ -1038,3 +1041,45 @@ class CourseResultsDataPointsTest(TestCase):
                 self.assertEqual(total(last_student, self.last_mode_exercise, False), (2, 0))
                 self.assertEqual(total(last_student, self.last_mode_exercise, True),
                     (2, expected_last))
+
+    def test_the_last_submission_is_looked_for_only_when_it_is_needed(self):
+        # The points of an exercise graded in the LAST mode are the points of the last
+        # submission, which is fetched with a subquery that the database runs separately for
+        # every row of the result. Running it for a course without any such exercise is pure
+        # waste and takes seconds in a large course, so the annotation must add it only when
+        # the submissions of the queryset include an exercise of that mode. The points of an
+        # exercise of the BEST mode must not change when such an exercise is included.
+        student = self.students["over_limit"]
+        last_student = self.students["last_mode"]
+
+        def annotate(profiles, exercises, include_unofficial):
+            rows = (
+                Submission.objects
+                .filter(submitters__in=profiles, exercise__in=exercises)
+                .values('submitters__user_id', 'exercise_id')
+                .annotate(count=Count('id'))
+            )
+            with CaptureQueriesContext(connection) as context:
+                rows = list(rows.annotate_submitter_points('total', None, include_unofficial).order_by())
+            # The first query only checks the grading modes and the second fetches the rows
+            self.assertEqual(len(context.captured_queries), 2)
+            totals = {
+                (row['submitters__user_id'], row['exercise_id']): row['total']
+                for row in rows
+            }
+            return totals, context.captured_queries[-1]['sql']
+
+        with self.subTest(exercises="only the best grading mode"):
+            totals, sql = annotate([student, last_student], [self.over_limit_exercise], True)
+            self.assertEqual(totals[(student.user_id, self.over_limit_exercise.id)], 10)
+            self.assertNotIn('DESC', sql)
+
+        with self.subTest(exercises="the last grading mode included"):
+            totals, sql = annotate(
+                [student, last_student],
+                [self.over_limit_exercise, self.last_mode_exercise],
+                True,
+            )
+            self.assertEqual(totals[(student.user_id, self.over_limit_exercise.id)], 10)
+            self.assertEqual(totals[(last_student.user_id, self.last_mode_exercise.id)], 3)
+            self.assertIn('DESC', sql)

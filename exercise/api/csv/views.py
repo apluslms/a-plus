@@ -1,5 +1,5 @@
 from collections import defaultdict
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple, Union
 
 from django.db.models.aggregates import Count
 from django.db.models.query import QuerySet
@@ -28,6 +28,16 @@ from .aggregate_points import aggregate_points
 
 
 MandatoryGroup = Tuple[int, Optional[int]]
+
+
+class PointOptions(NamedTuple):
+    """
+    The submission statuses excluded from the results and the point inclusion options
+    of the results table, parsed from the URL parameters of a request.
+    """
+    exclude_list: List[str] # Submission.STATUS
+    show_unofficial: bool
+    show_unconfirmed: bool
 
 
 class CourseSubmissionDataViewSet(NestedViewSetMixin,
@@ -359,6 +369,25 @@ class CourseResultsDataViewSet(NestedViewSetMixin,
             'exercise_id': int_or_none(request.GET.get('exercise_id')),
             'filter_for_assistant': not self.is_teacher,
        }
+
+    def get_point_options(self, request: Request) -> PointOptions:
+        """
+        Parse the point inclusion options of the results table from the URL parameters.
+
+        Unofficial and unconfirmed points are excluded by default because the results
+        table shows the valid points of the students at the given moment.
+        """
+        exclude_list = [
+            Submission.STATUS.ERROR,
+            Submission.STATUS.REJECTED,
+            Submission.STATUS.INVALIDATED,
+        ]
+        show_unofficial = request.GET.get('show_unofficial') == 'true'
+        if not show_unofficial:
+            exclude_list.append(Submission.STATUS.UNOFFICIAL)
+        show_unconfirmed = request.GET.get('show_unconfirmed') == 'true'
+        return PointOptions(exclude_list, show_unofficial, show_unconfirmed)
+
     # pylint: disable-next=arguments-differ unused-argument
     def list(self, request, version=None, course_id=None):
         profiles = self.filter_queryset(self.get_queryset())
@@ -456,17 +485,10 @@ class CourseResultsDataViewSet(NestedViewSetMixin,
         ids = [e.id for e in exercises]
         points = CachedPoints(self.instance, request.user, self.is_course_staff)
         revealed_ids = get_revealed_exercise_ids(search_args, points)
-        exclude_list = [
-            Submission.STATUS.ERROR,
-            Submission.STATUS.REJECTED,
-            Submission.STATUS.INVALIDATED,
-        ]
-        show_unofficial = request.GET.get('show_unofficial') == 'true'
-        if not show_unofficial:
-            exclude_list.append(Submission.STATUS.UNOFFICIAL)
-        show_unconfirmed = request.GET.get('show_unconfirmed') == 'true'
-        aggr = self.get_submissions_query(ids, profiles, exclude_list, revealed_ids, show_unofficial)
-        if not show_unconfirmed:
+        options = self.get_point_options(request)
+        aggr = self.get_submissions_query(
+            ids, profiles, options.exclude_list, revealed_ids, options.show_unofficial)
+        if not options.show_unconfirmed:
             # Exclude unconfirmed submissions: a submission is unconfirmed
             # if it has at least one mandatory exercise sibling (including the exercise itself)
             # and none of them have been passed by the student. Hiding works per student and
@@ -477,7 +499,7 @@ class CourseResultsDataViewSet(NestedViewSetMixin,
                     row for row in aggr
                     if row['exercise_id'] not in hidden.get(row['submitters__user_id'], ())
                 )
-        data,fields = aggregate_points(
+        data, fields = aggregate_points(
             profiles,
             self.instance.taggings.all(),
             exercises,
