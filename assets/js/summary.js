@@ -91,6 +91,8 @@ var summaryjs = function ($element, model) {
   /* summaryjs_d3draw */
 
   function d3draw(model) {
+    var svgBaseHeights = new WeakMap();
+
     return {
 
       histogram: function (element, outWidth, outHeight, vals) {
@@ -238,13 +240,75 @@ var summaryjs = function ($element, model) {
 
     function selectPlotWithAxis(element, x, y, bandCount, height) {
       var g = d3.select(element).selectAll('.d3-plot');
-      var d = x.domain();
-      g.append('g')
+      var xAxis = g.append('g')
         .attr('transform', 'translate(0,' + height + ')')
         .call(d3.axisBottom(x).ticks(bandCount));
+      window.requestAnimationFrame(function () {
+        rotateAxisLabelsIfNeeded(xAxis, element);
+      });
       g.append('g')
         .call(d3.axisLeft(y).ticks(model.ticksY));
       return g;
+    }
+
+    function rotateAxisLabelsIfNeeded(axis, element) {
+      var labels = [];
+      axis.selectAll('.tick text').each(function () {
+        labels.push(this);
+      });
+
+      var widths = [];
+      var positions = [];
+      var maxWidth = 0;
+      for (var i = 0; i < labels.length; i++) {
+        labels[i].removeAttribute('transform');
+        labels[i].removeAttribute('text-anchor');
+        labels[i].removeAttribute('dx');
+        labels[i].setAttribute('dy', '0.71em');
+        var textWidth = labels[i].getComputedTextLength();
+        widths.push(textWidth);
+        maxWidth = Math.max(maxWidth, textWidth);
+
+        var tickPosition = labels[i].parentNode.getCTM();
+        positions.push(tickPosition ? tickPosition.e : null);
+      }
+
+      var gap = Infinity;
+      for (var j = 1; j < positions.length; j++) {
+        if (positions[j] !== null && positions[j - 1] !== null) {
+          gap = Math.min(gap, Math.abs(positions[j] - positions[j - 1]));
+        }
+      }
+      if (gap === Infinity) {
+        gap = axis.select('.domain').node().getBBox().width /
+          Math.max(1, labels.length - 1);
+      }
+
+      var rotate = maxWidth > gap;
+      if (rotate) {
+        for (var k = 0; k < labels.length; k++) {
+          labels[k].setAttribute('transform', 'rotate(-45)');
+          labels[k].setAttribute('text-anchor', 'end');
+          labels[k].setAttribute('dx', '-0.5em');
+          labels[k].setAttribute('dy', '0.32em');
+        }
+      }
+
+      var svg = element.querySelector('svg');
+      var height = parseFloat(svg.getAttribute('height')) || 0;
+      var baseHeight = svgBaseHeights.get(svg);
+      if (baseHeight === undefined) {
+        baseHeight = height;
+        svgBaseHeights.set(svg, baseHeight);
+      }
+
+      var extraHeight = rotate
+        ? Math.max(0, Math.ceil(maxWidth * Math.SQRT1_2 + 20 - model.margin.bottom))
+        : 0;
+      var desiredHeight = baseHeight + extraHeight;
+      if (height !== desiredHeight) {
+        svg.setAttribute('height', desiredHeight);
+      }
     }
   }
 
