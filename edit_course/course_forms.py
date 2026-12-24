@@ -11,6 +11,7 @@ from django.utils import timezone
 from django.utils.encoding import force_str
 from django.utils.translation import gettext_lazy as _
 from django_colortag.forms import ColorTagForm
+from requests.exceptions import HTTPError
 
 from aplus.api import api_reverse
 from course.models import LearningObjectCategory, CourseModule, CourseInstance, UserTag, SubmissionTag
@@ -570,6 +571,10 @@ class CloneInstanceForm(forms.Form):
                     required=False,
                     initial=False,
                 )
+        except HTTPError as exc:
+            if exc.response is not None and exc.response.status_code == 404:
+                return
+            logger.exception("Error getting instances from SIS.")
         except Exception:
             logger.exception("Error getting instances from SIS.")
 
