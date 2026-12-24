@@ -1,7 +1,10 @@
 from datetime import datetime, timedelta
 from json import dumps
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 from django.test import override_settings
+from requests import Response
+from requests.exceptions import HTTPError
 from django.utils import timezone
 from django.utils.translation import override as translation_override
 from course.models import CourseInstance
@@ -400,6 +403,32 @@ class CourseCloneTest(CourseTestCase):
             sis_instance.ending_time,
             datetime.fromisoformat("2022-08-19 21:00:00+00:00")
         )
+
+    @override_settings(SIS_PLUGIN_MODULE = 'course.sis_test')
+    @override_settings(SIS_PLUGIN_CLASS = 'SisTest')
+    def test_clone_when_sis_course_is_not_found(self):
+        instance = CourseInstance.objects.get(id=1)
+        response = Response()
+        response.status_code = 404
+        error = HTTPError(response=response)
+
+        self.client.login(username='testTeacher', password='testPassword')
+        with patch('course.sis_test.SisTest.get_instances', side_effect=error):
+            with self.assertNoLogs('aplus.course', level='ERROR'):
+                response = self.client.get(instance.get_url('course-clone'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'name="sis"')
+
+        response = Response()
+        response.status_code = 500
+        error = HTTPError(response=response)
+        with patch('course.sis_test.SisTest.get_instances', side_effect=error):
+            with self.assertLogs('aplus.course', level='ERROR'):
+                response = self.client.get(instance.get_url('course-clone'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'name="sis"')
 
 class BatchAssessTest(CourseTestCase):
 
